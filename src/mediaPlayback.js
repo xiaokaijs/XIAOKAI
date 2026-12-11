@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { initialInlineSource, noteSlowMediaTransfer, preferredVideoRoute, probeVideoRoute, quickVideoSource } from './videoSources.js'
+import { preferredVideoRoute, probeVideoRoute, quickVideoSource } from './videoSources.js'
 import { openInlineStart, supportsInlineStart } from './inlineStart.js'
 import { registerPreviewWarmup } from './previewWarmup.js'
 
@@ -57,7 +57,6 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let restoring = false
   let startTimer = 0
   let slowTimer = 0
-  let downshiftTimer = 0
   let stallTimer = 0
   let retireTimer = 0
   let disposed = false
@@ -86,13 +85,11 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
 
   function clearWait() {
     window.clearTimeout(slowTimer)
-    window.clearTimeout(downshiftTimer)
     window.clearTimeout(stallTimer)
     window.clearTimeout(routeTimer)
     routeTimer = 0
     rebuffering = false
     slowTimer = 0
-    downshiftTimer = 0
     stallTimer = 0
     set({ slow: false })
   }
@@ -202,14 +199,6 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       if (wanted && !video.paused && active === player) set({ slow: true })
     }, 2600)
     watchRoute()
-    const source = selectedSource || video.getAttribute('src')
-    if (source && quickVideoSource(source) !== source && !downshiftTimer) {
-      downshiftTimer = window.setTimeout(() => {
-        if (!wanted || active !== player || video.paused || video.readyState >= 3 || document.hidden) return
-        noteSlowMediaTransfer()
-        switchSource(quickVideoSource(source))
-      }, 3000)
-    }
     if (!stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
   }
 
@@ -291,7 +280,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     // Assigning src already schedules resource selection. Keep a healthy
     // resource attached through pauses and let the browser buffer/retry it.
     if (!attached() || replace) {
-      selectedSource ??= initialInlineSource(src)
+      selectedSource ??= quickVideoSource(src)
       releaseSegments()
       if (!nativeOnly && !resumeAt) segmented = openInlineStart(video, selectedSource, fallbackFromSegments)
       if (segmented) {
@@ -327,9 +316,14 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   function scheduleAutoplay() {
     window.clearTimeout(startTimer)
     if (!mayAutoplay || !visible || wanted || userPaused || document.hidden) return
-    startTimer = window.setTimeout(() => {
-      if (visible && !wanted && !userPaused && !document.hidden) play(false)
-    }, 180)
+    function whenSettled() {
+      if (!visible || wanted || userPaused || document.hidden) return
+      const remaining = previewWarmup?.autoplayWait() ?? 0
+      if (!Number.isFinite(remaining)) return
+      if (remaining > 0) startTimer = window.setTimeout(whenSettled, remaining)
+      else play(false)
+    }
+    startTimer = window.setTimeout(whenSettled, previewWarmup?.prepared() ? 0 : 180)
   }
 
   const events = {
@@ -405,7 +399,8 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (inPlaybackArea === visible) return
     visible = inPlaybackArea
     if (visible) {
-      if (!supportsInlineStart(quickVideoSource(src))) void probeVideoRoute(src)
+      const preview = quickVideoSource(src)
+      if (!supportsInlineStart(preview)) void probeVideoRoute(preview)
       scheduleAutoplay()
     }
     else pause()
@@ -427,7 +422,6 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       window.clearTimeout(startTimer)
       window.clearTimeout(retireTimer)
       window.clearTimeout(slowTimer)
-      window.clearTimeout(downshiftTimer)
       window.clearTimeout(stallTimer)
       window.clearTimeout(routeTimer)
       observer?.disconnect()

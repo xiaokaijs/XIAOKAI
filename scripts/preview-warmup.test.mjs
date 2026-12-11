@@ -25,6 +25,7 @@ function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
   })
   return {
     doc, prefs, net,
+    scroll(y) { win.scrollY = y; win.dispatchEvent(new Event('scroll')) },
     film(name, y, options = {}) {
       const frame = { y, getBoundingClientRect() { return { top: this.y, bottom: this.y + 400 } } }
       const video = { ownerDocument: doc, tagName: 'VIDEO', loop: true, muted: true, src: null, paused: true,
@@ -38,7 +39,7 @@ function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
         near: (on = true) => observer?.([{ target: frame, isIntersecting: on }]) }
     },
     emit: (type, target) => handlers.get(type)?.({ type, target }),
-    tick(ms = 200) {
+    tick(ms = 300) {
       const end = clock + ms
       while (tasks.size) {
         const [key, task] = [...tasks].sort((a, b) => a[1].at - b[1].at)[0]
@@ -59,6 +60,23 @@ test('only the nearest approaching loop uses idle bandwidth and the player keeps
   first.video.paused = false; site.emit('play', first.video); site.tick()
   assert.equal(first.video.src, first.src); assert.equal(second.video.src, null)
   first.registration.destroy(); second.registration.destroy(); assert.equal(first.video.loads, 0)
+})
+
+test('continuous scrolling defers both speculative loads and loop autoplay until the visitor settles', () => {
+  const site = page()
+  const cards = [site.film('pcg-demo', 980), site.film('escape-pc-demo', 2200), site.film('vr-extension-demo', 3400)]
+  for (const card of cards) card.near()
+  for (let y = 65; y <= 2600; y += 65) {
+    for (const card of cards) card.frame.y -= 65
+    site.scroll(y); site.tick(45)
+    assert.ok(cards[0].registration.autoplayWait() > 0)
+    assert.equal(cards.some(card => Boolean(card.video.src)), false)
+  }
+  site.tick(650)
+  assert.equal(cards[2].registration.autoplayWait(), 0)
+  assert.equal(cards[2].registration.prepared(), true)
+  assert.deepEqual(cards.map(card => card.video.src), [null, null, cards[2].src])
+  for (const card of cards) card.registration.destroy()
 })
 
 test('foreground buffering cancels the speculative load and a later playable range can reopen the slot', () => {

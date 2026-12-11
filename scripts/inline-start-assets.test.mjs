@@ -13,7 +13,7 @@ for (const clip of startClips) {
   test(`${name} opens independently and continues at an identical fragment boundary`, () => {
     const start = readFileSync(new URL(`start/${name}`, base))
     const full = readFileSync(new URL(`quick/${name}`, base))
-    const { bytes, size, mime, revision } = inlineStartData[name]
+    const { bytes, size, mime, revision, parts } = inlineStartData[name]
     const boxes = [...mp4Boxes(start)]
     const moof = boxes.find(box => box.type === 'moof')
     const indices = boxes.filter(box => box.type === 'sidx')
@@ -35,5 +35,17 @@ for (const clip of startClips) {
     assert.equal(mime, `video/mp4; codecs="avc1.${full.subarray(avc + 5, avc + 8).toString('hex')},mp4a.40.2"`)
     assert.equal(digest(start.subarray(0, indices[0].pos)), digest(full.subarray(0, indices[0].pos)))
     assert.equal(digest(start.subarray(moof.pos)), digest(full.subarray(moof.pos, bytes)))
+    let offset = bytes
+    for (const [i, length] of parts.entries()) {
+      const data = readFileSync(new URL(`start/${clip}/${i + 1}.m4s`, base))
+      const boxes = [...mp4Boxes(data)]
+      assert.equal(boxes[0].type, 'moof')
+      assert.equal(boxes.at(-1).type, 'mdat')
+      assert.equal(data.length, length)
+      assert.ok(data.length <= 220 * 1024)
+      assert.equal(digest(data), digest(full.subarray(offset, offset + length)))
+      offset += data.length
+    }
+    assert.equal(offset, full.length)
   })
 }

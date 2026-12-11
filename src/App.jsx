@@ -18,7 +18,6 @@ import {
 } from 'lucide-react'
 import Grainient from './Grainient.jsx'
 import { getPlaybackPolicy, manageVideo, useManagedVideo } from './mediaPlayback.js'
-import { videoSource } from './videoSources.js'
 import './media.css'
 
 const assetPath = (path) => {
@@ -26,6 +25,8 @@ const assetPath = (path) => {
   return `${import.meta.env.BASE_URL}${optimized.replace(/^\/+/, '')}`
 }
 const portfolioEmail = '3126976394@qq.com'
+const bilibiliReel = 'https://www.bilibili.com/video/BV1Gxu265EJn/'
+const bilibiliProfile = 'https://space.bilibili.com/319496344'
 
 async function copyTextToClipboard(text) {
   if (navigator.clipboard?.writeText && window.isSecureContext) {
@@ -77,6 +78,7 @@ const profileFilm = {
   duration: '00:15',
   format: '1080P · LOOP',
   src: assetPath('/media/films/mmd03-middle-loop.mp4'),
+  bilibili: 'https://www.bilibili.com/video/BV1ZajV61Emd/',
   poster: assetPath('/media/posters/mmd03-middle-loop.jpg'),
   playback: 'loop',
   size: 'profile',
@@ -115,6 +117,7 @@ const projects = [
       duration: '01:52',
       format: '1080P · 30 FPS',
       src: assetPath('/media/films/stylized-breakdown-web.mp4'),
+      bilibili: 'https://www.bilibili.com/video/BV1eCuV6XE7T/',
       poster: assetPath('/media/posters/stylized-breakdown.jpg'),
       playback: 'interactive',
       size: 'standard',
@@ -191,6 +194,7 @@ const projects = [
       duration: '00:28',
       format: '1080P · 30 FPS',
       src: assetPath('/media/films/pcg-demo.mp4'),
+      bilibili: `${bilibiliReel}?t=364`,
       poster: assetPath('/media/posters/pcg-demo.jpg'),
       playback: 'loop',
       size: 'standard',
@@ -216,6 +220,7 @@ const projects = [
       duration: '00:28',
       format: '1080P · 30 FPS',
       src: assetPath('/media/films/escape-pc-demo.mp4'),
+      bilibili: `${bilibiliReel}?t=236`,
       poster: assetPath('/media/posters/escape-pc-demo.jpg'),
       playback: 'loop',
       size: 'standard',
@@ -241,6 +246,7 @@ const projects = [
       duration: '00:42',
       format: '1080P · 30 FPS',
       src: assetPath('/media/films/vr-extension-demo.mp4'),
+      bilibili: `${bilibiliReel}?t=324`,
       poster: assetPath('/media/posters/vr-extension-demo.jpg'),
       playback: 'loop',
       size: 'standard',
@@ -846,7 +852,7 @@ function HeroVideo() {
       {(status === 'error' || (status === 'loading' && playback.slow)) && (
         <span className="hero-media-status" role="status">
           {status === 'error' ? '视频加载失败，可点播放重试。' : '视频加载较慢。'}
-          <a href="https://space.bilibili.com/319496344" target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>看 B 站作品 ↗</a>
+          <a href={bilibiliReel} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>在 B 站看作品集 ↗</a>
         </span>
       )}
     </>
@@ -953,8 +959,7 @@ function SectionHeading({ index, label, title, description, inverse = false }) {
 
 function InlineMedia({ media, primary = false }) {
   const isLoop = media.playback === 'loop'
-  const [policy] = useState(getPlaybackPolicy)
-  const playback = useManagedVideo({ src: videoSource(media.src, policy), autoplay: isLoop })
+  const playback = useManagedVideo({ src: media.src, autoplay: isLoop })
   const { frameRef, videoRef, status, paused, slow, toggle, pause, hasFrame } = playback
   const highSource = media.src
   const showStart = !hasFrame && paused && status !== 'loading'
@@ -985,7 +990,7 @@ function InlineMedia({ media, primary = false }) {
           {((status === 'loading' && slow) || status === 'error') && (
             <span className="media-status" role="status">
               {status === 'error' ? '暂时无法播放，可点重试。' : '正在缓冲。'}{' '}
-              <a href="https://space.bilibili.com/319496344" target="_blank" rel="noreferrer" onClick={pause}>看 B 站作品 ↗</a>
+              <a href={media.bilibili || bilibiliProfile} target="_blank" rel="noreferrer" onClick={pause}>{media.bilibili ? '在 B 站观看' : '查看 B 站主页'} ↗</a>
             </span>
           )}
           </>
@@ -1007,6 +1012,9 @@ function InlineMedia({ media, primary = false }) {
           <div className="media-caption-kicker">
             <span className="media-sequence">{media.sequence}</span>
             <span className="media-eyebrow">{media.eyebrow}</span>
+            {media.bilibili && (
+              <a className="media-original-link" href={media.bilibili} target="_blank" rel="noreferrer" onClick={pause}>在 B 站观看 <ArrowUpRight size={12} /></a>
+            )}
             {media.type === 'video' && (
               <a className="media-original-link" href={highSource} target="_blank" rel="noreferrer" onClick={pause}>打开高清版 <ArrowUpRight size={12} /></a>
             )}
@@ -1152,6 +1160,7 @@ function App() {
               <div>
                 <strong>施凯峰 · XIAOKAI</strong>
                 <p>游戏开发 / 技术美术 / UE5 · Unity 实时渲染实践</p>
+                <a className="hero-bili" href={bilibiliReel} target="_blank" rel="noreferrer">在 B 站看完整作品集 <ArrowUpRight size={15} /></a>
               </div>
               <p>从最终画面出发，回到材质、逻辑与引擎实现。</p>
             </div>
@@ -1339,7 +1348,7 @@ function App() {
                 发送邮件
                 <ArrowUpRight size={19} strokeWidth={1.8} />
               </a>
-              <a href="https://space.bilibili.com/319496344" target="_blank" rel="noreferrer">
+              <a href={bilibiliProfile} target="_blank" rel="noreferrer">
                 Bilibili · 小凯JS
                 <ArrowUpRight size={19} strokeWidth={1.8} />
               </a>

@@ -89,7 +89,7 @@ test('scroll-through starts no download; returning to a buffered preview resumes
   assert.equal(film.plays, 2); assert.equal(film.loads, 0); assert.equal(film.currentTime, 3.2)
 })
 
-test('a sustained stall on a previously fast route retries the lighter file once at the same playhead', t => {
+test('even after a fast transfer the next preview uses a single lightweight file through a stall', t => {
   const env = harness(t)
   window.location = { origin: 'https://example.org' }
   window.performance = {
@@ -99,12 +99,11 @@ test('a sustained stall on a previously fast route retries the lighter file once
   }
   const film = env.watch(false, '/folio/media/stream/project.mp4')
   film.tap(); film.decode(false); film.currentTime = 6.25
-  assert.equal(film.src, '/folio/media/stream/project.mp4')
-  film.readyState = 2; film.fire('waiting'); env.advance(3100)
   assert.equal(film.src, '/folio/media/quick/project.mp4')
-  film.readyState = 1; film.fire('loadedmetadata'); assert.equal(film.currentTime, 6.25)
   film.decode(false); film.readyState = 2; film.fire('waiting'); env.advance(3100)
-  assert.equal(film.plays, 2)
+  assert.equal(film.src, '/folio/media/quick/project.mp4')
+  assert.equal(film.currentTime, 6.25)
+  assert.equal(film.plays, 1)
 })
 
 test('manual film stays dormant until tapped, keeps priority, and restores native play/pause', t => {
@@ -167,7 +166,9 @@ function segmentFilm(t) {
   assert.equal(film.plays, 1)
   assert.equal(requests.length, 2)
   assert.match(requests[0].url.pathname, /\/media\/start\//)
-  assert.match(requests[1].options.headers.Range, /^bytes=\d+-$/)
+  assert.match(requests[1].url.pathname, /\/media\/start\/stylized-breakdown-web\/1\.m4s$/)
+  assert.equal(requests[0].url.search, requests[1].url.search)
+  assert.equal(requests[1].options.headers?.Range, undefined)
   return { env, film, requests, revoked }
 }
 

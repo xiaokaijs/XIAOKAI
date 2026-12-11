@@ -91,6 +91,17 @@
 }
 .media-original-link:hover { color: var(--blue); }
 .media-caption-kicker { flex-wrap: wrap; }
+.hero-bili {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  color: #fff;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  pointer-events: auto;
+}
 
 .hero-opening { visibility: hidden; }
 .motion-ready .hero-opening { visibility: visible; }

@@ -17,12 +17,12 @@ function waitForUpdate(target, event, signal, start) {
   })
 }
 
-// Coalesce network reads into bounded SourceBuffer appends. Fetch can return
-// 200 for a Range request, in which case we discard the prefix as it streams.
-async function appendStream(response, skip, expected, batchSize, append, touch) {
+// On slow transfers a 64 KiB batch represents several seconds of video.
+// Feed incoming bytes promptly near the playhead. Coalesce reads when ahead.
+async function appendStream(response, skip, expected, append, needsData, touch) {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Streaming response unavailable')
-  const batch = new Uint8Array(batchSize)
+  const batch = new Uint8Array(32 * 1024)
   let used = 0
   let received = 0
   try {
@@ -42,25 +42,16 @@ async function appendStream(response, skip, expected, batchSize, append, touch) 
         offset += count
         if (used === batch.length) { await append(batch); used = 0 }
       }
+      if (used >= 4096 && needsData()) {
+        await append(batch.subarray(0, used))
+        used = 0
+      }
     }
     if (skip || !received || (expected && received !== expected)) throw new Error('Incomplete video segment')
     if (used) await append(batch.subarray(0, used))
-    return received
   } finally {
     reader.releaseLock()
   }
-}
-
-function remainder(response, offset, size) {
-  if (response.status === 200) {
-    const declared = Number(response.headers.get('Content-Length'))
-    if (declared && declared !== size) throw new Error('Unexpected full video length')
-    return { skip: offset, expected: size }
-  }
-  const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get('Content-Range') || '')
-  if (response.status !== 206 || !range || Number(range[1]) !== offset ||
-      Number(range[2]) !== size - 1 || Number(range[3]) !== size) throw new Error('Invalid video byte range')
-  return { skip: 0, expected: size - offset }
 }
 
 function inlineStartInfo(siteSource) {
@@ -71,11 +62,11 @@ function inlineStartInfo(siteSource) {
   const address = new URL(siteSource, browser.location.href)
   const name = /\/media\/quick\/([^/]+\.mp4)$/.exec(address.pathname)?.[1]
   if (!name || address.origin !== browser.location.origin || !/^https?:$/.test(address.protocol) || !Object.hasOwn(inlineStartData, name)) return null
-  const { bytes, size, duration, mime, revision } = inlineStartData[name]
-  if (!(bytes > 0 && size > bytes && duration > 0) || !Media.isTypeSupported(mime)) return null
-  // Retire both cached responses together when the source encode changes.
+  const { bytes, size, duration, mime, revision, parts } = inlineStartData[name]
+  if (!(bytes > 0 && size > bytes && duration > 0) || !parts?.length || !Media.isTypeSupported(mime)) return null
   address.searchParams.set('clip', revision)
-  return { address, bytes, size, duration, mime }
+  address.pathname = address.pathname.replace('/media/quick/', '/media/start/')
+  return { address, sizes: [bytes, ...parts], duration, mime }
 }
 
 export function supportsInlineStart(siteSource) {
@@ -88,34 +79,33 @@ export function openInlineStart(video, siteSource, onFallback) {
   const info = inlineStartInfo(siteSource)
   if (!info) return null
   const browser = window
-  const { address, bytes, size, duration, mime } = info
-  const head = new URL(address)
-  head.pathname = head.pathname.replace('/media/quick/', '/media/start/')
+  const { address, sizes, duration, mime } = info
 
   let source, url
   try { source = new browser.MediaSource(); url = browser.URL.createObjectURL(source) } catch { return null }
   const controller = new AbortController()
   const { signal } = controller
   let complete = false
-  let timer = 0
-  let lastActivity = performance.now()
-  let deadline = 5500
-
-  function touch() { lastActivity = performance.now() }
+  const requests = new Set()
+  let openingTimer = 0
   function destroy() {
     if (signal.aborted) return
-    clearTimeout(timer)
+    clearTimeout(openingTimer)
     controller.abort()
+    for (const request of requests) request.controller.abort()
+    requests.clear()
     browser.URL.revokeObjectURL(url)
   }
   function fallback() {
     if (signal.aborted) return
     try { onFallback() } finally { destroy() }
   }
-  function checkActivity() {
-    const left = lastActivity + deadline - performance.now()
-    if (left <= 0) fallback()
-    else timer = setTimeout(checkActivity, left)
+  function needsData() {
+    const time = video.currentTime
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= time + 0.08 && video.buffered.end(i) >= time + 8) return false
+    }
+    return true
   }
   function onSeek() {
     const time = video.currentTime
@@ -128,28 +118,82 @@ export function openInlineStart(video, siteSource, onFallback) {
   }
   video.addEventListener('seeking', onSeek, { signal })
 
+  function fetchPart(index, retry = false) {
+    const part = new URL(address)
+    if (index) part.pathname = part.pathname.replace(/\.mp4$/, `/${index}.m4s`)
+    const controller = new AbortController()
+    const response = browser.fetch(part, {
+      signal: controller.signal, mode: 'same-origin', priority: index ? 'auto' : 'high',
+      cache: retry ? 'reload' : 'default',
+    })
+    response.catch(() => {}) // A lookahead may reject before the current part finishes.
+    const request = { controller, response }
+    requests.add(request)
+    return request
+  }
+
+  async function consumePart(index, request, buffer, onProgress) {
+    let committed = 0
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) request = fetchPart(index, true)
+      let idleTimer, lastActivity = performance.now(), permanent = false
+      const deadline = index ? 7500 : 5500
+      function checkActivity() {
+        const left = lastActivity + deadline - performance.now()
+        if (left <= 0) request.controller.abort()
+        else idleTimer = setTimeout(checkActivity, left)
+      }
+      idleTimer = setTimeout(checkActivity, deadline)
+      try {
+        const response = await request.response
+        if (response.status !== 200) {
+          permanent = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)
+          throw new Error(`Unavailable video part (${response.status})`)
+        }
+        const declared = Number(response.headers.get('Content-Length'))
+        if (declared && declared !== sizes[index]) throw new Error('Unexpected video part length')
+        const append = async part => {
+          try { await waitForUpdate(buffer, 'updateend', signal, () => buffer.appendBuffer(part)) }
+          catch (error) { permanent = true; throw error }
+          committed += part.byteLength
+          onProgress(committed)
+        }
+        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() })
+        return
+      } catch (error) {
+        request.controller.abort()
+        if (signal.aborted || permanent || attempt === 1) throw error
+        // Only this short file is retried. The parser keeps any previously
+        // appended bytes, including a partially received MP4 fragment.
+      } finally {
+        clearTimeout(idleTimer)
+        requests.delete(request)
+      }
+    }
+  }
+
   async function stream() {
+    openingTimer = setTimeout(fallback, 5500)
     const opened = waitForUpdate(source, 'sourceopen', signal, () => { video.src = url })
-    const options = { signal, mode: 'same-origin' }
-    const headFetch = browser.fetch(head, { ...options, priority: 'high' })
-    const tailFetch = browser.fetch(address, { ...options, headers: { Range: `bytes=${bytes}-` }, priority: 'low' })
-    tailFetch.catch(() => {}) // Its result is consumed after the prefix has been appended.
-    const [, headResponse] = await Promise.all([opened, headFetch])
-    if (headResponse.status !== 200) throw new Error('Missing video prefix')
+    let current = fetchPart(0)
+    let ahead = fetchPart(1)
+    await opened
+    clearTimeout(openingTimer)
     const buffer = source.addSourceBuffer(mime)
     source.duration = duration
-    const append = (part) => waitForUpdate(buffer, 'updateend', signal, () => buffer.appendBuffer(part))
-    await appendStream(headResponse, 0, bytes, 24 * 1024, append, touch)
-    deadline = 8000
-    const tail = await tailFetch
-    const { skip, expected } = remainder(tail, bytes, size)
-    const received = await appendStream(tail, skip, expected, 64 * 1024, append, touch)
-    if (received <= skip) throw new Error('Missing video tail')
+    for (let i = 0; i < sizes.length; i++) {
+      // Give the first fragments most of the connection before the next
+      // download starts. Two equal-priority bodies can starve the playhead.
+      await consumePart(i, current, buffer, committed => {
+        if (!ahead && i + 1 < sizes.length && committed >= sizes[i] * 0.75) ahead = fetchPart(i + 1)
+      })
+      if (signal.aborted) return
+      current = ahead
+      ahead = null
+    }
     source.endOfStream()
     complete = true
-    clearTimeout(timer)
   }
-  timer = setTimeout(checkActivity, deadline)
   stream().catch(fallback)
   return { url, get complete() { return complete }, destroy }
 }

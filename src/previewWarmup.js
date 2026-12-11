@@ -3,6 +3,8 @@
 const coordinators = new WeakMap()
 const mediaEvents = ['play', 'playing', 'waiting', 'seeking', 'progress', 'pause', 'ended']
 const manualQuery = '(max-width: 800px), (pointer: coarse), (prefers-reduced-motion: reduce)'
+const scrollSettleMs = 160
+const warmDwellMs = 260
 
 function foregroundNeedsNetwork(video) {
   if (video.paused || video.ended || video.error) return false
@@ -24,6 +26,11 @@ function coordinate(win, doc) {
   let timer = 0
   let scrollPosition = win.scrollY || 0
   let scrollingDown = true
+  let lastMovement = -Infinity
+
+  function scrollWait() {
+    return Math.max(0, lastMovement + scrollSettleMs - win.performance.now())
+  }
 
   function release() {
     const card = prepared
@@ -44,6 +51,8 @@ function coordinate(win, doc) {
     timer = 0
     if (unavailable()) { release(); return }
     if (!near.size && !prepared) return
+    const remaining = scrollWait()
+    if (remaining) { timer = win.setTimeout(choose, remaining); return }
     for (const video of doc.querySelectorAll('video[src]')) {
       if (foregroundNeedsNetwork(video)) { release(); return }
     }
@@ -70,7 +79,7 @@ function coordinate(win, doc) {
   }
 
   function schedule() {
-    if (!timer && (near.size || prepared)) timer = win.setTimeout(choose, 180)
+    if (!timer && (near.size || prepared)) timer = win.setTimeout(choose, warmDwellMs)
   }
 
   function onScroll() {
@@ -78,6 +87,7 @@ function coordinate(win, doc) {
     if (Math.abs(position - scrollPosition) >= 2) {
       scrollingDown = position > scrollPosition
       scrollPosition = position
+      lastMovement = win.performance.now()
     }
     schedule()
   }
@@ -118,6 +128,10 @@ function coordinate(win, doc) {
       cards.set(frame, card)
       observer.observe(frame)
       return {
+        // The playback observer also consults this clock. Otherwise a loop
+        // visible for 180ms while scrolling starts, then immediately unloads.
+        autoplayWait() { return unavailable() ? Infinity : scrollWait() },
+        prepared() { return prepared === card && video.getAttribute('src') === src },
         take() {
           if (prepared !== card) return null
           prepared = null

@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 
-// Autoplay is decorative. Touch devices and limited connections should receive
-// an immediate poster and choose when to spend data on a film.
 export function getPlaybackPolicy() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
   const compact = window.matchMedia('(max-width: 800px), (pointer: coarse)').matches
@@ -10,242 +8,262 @@ export function getPlaybackPolicy() {
   return { manual: compact || reduced || limited, compact, reduced, limited }
 }
 
-let owner = null
-let ownerIsManual = false
+// The foreground slot keeps the most recently selected film, even while paused.
+// Replace the previous buffer only when another film actually starts. Observer
+// callbacks for entering and leaving the viewport can arrive in either order.
+let active = null
+let warm = null
 
-function claim(video, manual) {
-  if (owner && owner !== video && !owner.paused) {
-    const rect = owner.getBoundingClientRect()
-    const stillVisible = rect.bottom > 0 && rect.top < window.innerHeight
-    // A scrolling preview must never interrupt a film the visitor started.
-    if (!manual && ownerIsManual && stillVisible) return false
-    owner.pause()
-    owner.preload = 'metadata'
+function forget(player) {
+  if (active === player) active = null
+  if (warm === player) warm = null
+}
+
+function claim(player, manual) {
+  if (active !== player) {
+    if (active?.manual && active.wantsPlayback() && active.inView() && !manual) return false
+    if (warm === player) warm = null
+    if (active) {
+      const previous = active
+      previous.pause()
+      if (previous.canKeep()) {
+        warm?.detach()
+        warm = previous
+      } else {
+        previous.detach()
+      }
+    }
   }
-  owner = video
-  ownerIsManual = manual
+  active = player
+  player.manual = manual
   return true
 }
 
-function release(video) {
-  if (owner !== video) return
-  owner = null
-  ownerIsManual = false
+const initial = { status: 'idle', paused: true, slow: false, hasFrame: false }
+
+// Native events cover both our buttons and the browser's own play/seek controls.
+export function manageVideo(video, frame, src, mayAutoplay, update) {
+  let state = initial
+  let visible = false
+  let wanted = false
+  let userPaused = false
+  let intent = 0
+  let resumeAt = 0
+  let restoring = false
+  let startTimer = 0
+  let slowTimer = 0
+  let stallTimer = 0
+  let retireTimer = 0
+  let disposed = false
+
+  function set(patch) {
+    if (disposed || !Object.keys(patch).some(key => state[key] !== patch[key])) return
+    state = { ...state, ...patch }
+    update(state)
+  }
+
+  function clearWait() {
+    window.clearTimeout(slowTimer)
+    window.clearTimeout(stallTimer)
+    slowTimer = 0
+    stallTimer = 0
+    set({ slow: false })
+  }
+
+  function wait() {
+    if (!wanted || active !== player || video.paused || document.hidden || video.readyState >= 3) return
+    set({ status: 'loading' })
+    if (!slowTimer) slowTimer = window.setTimeout(() => {
+      if (wanted && !video.paused && active === player) set({ slow: true })
+    }, 4500)
+    if (!stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
+  }
+
+  function expireWait() {
+    if (!wanted || video.paused || active !== player || video.readyState >= 3) return
+    userPaused = true
+    if (state.hasFrame) pause()
+    else detach()
+    // Let the visitor resume explicitly after a prolonged stall. Network data
+    // that becomes playable earlier resumes through the native playing event.
+  }
+
+  const attached = () => Boolean(video.getAttribute('src'))
+  const inView = () => {
+    const rect = frame.getBoundingClientRect()
+    return rect.bottom > 0 && rect.top < window.innerHeight
+  }
+  function canKeep() {
+    if (video.readyState < 2 || !video.buffered.length) return false
+    if (video.networkState !== 2) return true
+    // Some browsers leave networkState at LOADING just after the last byte.
+    return Number.isFinite(video.duration) && video.buffered.length === 1 &&
+      video.buffered.start(0) < 0.2 && video.buffered.end(0) >= video.duration - 0.2
+  }
+
+  function detach() {
+    forget(player)
+    window.clearTimeout(retireTimer)
+    if (!attached()) return
+    if (video.readyState >= 1 && !restoring && Number.isFinite(video.currentTime)) {
+      resumeAt = video.ended ? 0 : video.currentTime
+    }
+    restoring = false
+    wanted = false
+    intent++
+    clearWait()
+    video.pause()
+    video.removeAttribute('src')
+    video.load() // Explicit cancellation of this one network request.
+    set(initial)
+  }
+
+  function pause() {
+    window.clearTimeout(startTimer)
+    if (!attached()) return
+    wanted = false
+    intent++
+    clearWait()
+    video.pause()
+    video.preload = 'none'
+    if (state.status !== 'error') set({ status: 'paused', paused: true })
+    // Preserve a completed/idle buffer indefinitely for the most recent video.
+    // Give a near-complete range time to settle, then cancel abandoned traffic.
+    window.clearTimeout(retireTimer)
+    if (!visible || document.hidden) retireTimer = window.setTimeout(() => {
+      if (!wanted && !canKeep()) detach()
+    }, 850)
+  }
+
+  function play(manual) {
+    window.clearTimeout(startTimer)
+    if (document.hidden || !claim(player, manual)) return
+    window.clearTimeout(retireTimer)
+    const generation = ++intent
+    userPaused = false
+    wanted = true
+    video.preload = 'auto'
+    // Assigning src already schedules resource selection. Keep a healthy
+    // resource attached through pauses and let the browser buffer/retry it.
+    if (!attached()) video.src = src
+    else if (video.error) video.load()
+    set({ paused: false })
+    const promise = video.play() // Stay inside the originating tap on iOS.
+    if (video.readyState < 3) wait()
+    promise?.catch(error => {
+      if (disposed || generation !== intent || error.name === 'AbortError') return
+      wanted = false
+      userPaused = true
+      clearWait()
+      const blocked = error.name === 'NotAllowedError'
+      set({ status: blocked ? 'paused' : 'error', paused: true, hasFrame: blocked && state.hasFrame })
+    })
+  }
+
+  const player = { manual: false, wantsPlayback: () => wanted, inView, canKeep, detach, pause }
+  function scheduleAutoplay() {
+    window.clearTimeout(startTimer)
+    if (!mayAutoplay || !visible || wanted || userPaused || document.hidden) return
+    startTimer = window.setTimeout(() => {
+      if (visible && !wanted && !userPaused && !document.hidden) play(false)
+    }, 180)
+  }
+
+  const events = {
+    loadedmetadata() {
+      if (!attached() || !resumeAt || !Number.isFinite(video.duration)) return
+      restoring = true
+      video.currentTime = Math.min(resumeAt, Math.max(0, video.duration - 0.1))
+    },
+    seeked() {
+      if (video.readyState >= 1 && !video.seeking) { restoring = false; resumeAt = 0 }
+    },
+    loadeddata() { if (attached() && video.readyState >= 2) set({ hasFrame: true }) },
+    canplay() {
+      if (!attached() || video.error || video.readyState < 2) return
+      clearWait()
+      set({ hasFrame: true, status: video.paused ? 'paused' : state.status === 'playing' ? 'playing' : 'ready' })
+    },
+    play() {
+      if (!attached() || video.paused) return
+      // An unrequested play on an attached element came from native controls.
+      if (!wanted && (document.hidden || !claim(player, true))) { pause(); return }
+      wanted = true
+      userPaused = false
+      window.clearTimeout(retireTimer)
+      set({ paused: false })
+      wait()
+    },
+    playing() {
+      if (!attached() || video.paused || !wanted || active !== player) return
+      clearWait()
+      set({ status: 'playing', paused: false, hasFrame: true })
+    },
+    pause() {
+      if (!attached() || !video.paused || !wanted) return
+      userPaused = true
+      pause()
+    },
+    ended() {
+      if (attached() && video.ended) { userPaused = true; pause() }
+    },
+    waiting: wait,
+    error() {
+      if (!attached() || !video.error) return
+      wanted = false
+      userPaused = true
+      intent++
+      clearWait()
+      set({ status: 'error', paused: true, hasFrame: false })
+    },
+  }
+  for (const [event, listener] of Object.entries(events)) video.addEventListener(event, listener)
+
+  const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(([entry]) => {
+    const inPlaybackArea = entry.isIntersecting && entry.intersectionRatio >= 0.2
+    if (inPlaybackArea === visible) return
+    visible = inPlaybackArea
+    if (visible) scheduleAutoplay()
+    else pause()
+  }, { threshold: [0, 0.2] })
+  observer?.observe(frame)
+  function onVisibility() {
+    if (document.hidden) pause()
+    else scheduleAutoplay()
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  return {
+    toggle() {
+      if (wanted && !video.paused) { userPaused = true; pause() }
+      else play(true)
+    },
+    pause() { userPaused = true; pause() },
+    destroy() {
+      disposed = true
+      window.clearTimeout(startTimer)
+      window.clearTimeout(retireTimer)
+      window.clearTimeout(slowTimer)
+      window.clearTimeout(stallTimer)
+      observer?.disconnect()
+      document.removeEventListener('visibilitychange', onVisibility)
+      for (const [event, listener] of Object.entries(events)) video.removeEventListener(event, listener)
+      detach()
+    },
+  }
 }
 
 export function useManagedVideo({ src, autoplay = false }) {
   const frameRef = useRef(null)
   const videoRef = useRef(null)
+  const controller = useRef(null)
   const [policy] = useState(getPlaybackPolicy)
-  const [status, setStatus] = useState('idle')
-  const [paused, setPaused] = useState(true)
-  const visible = useRef(false)
-  const manualPause = useRef(false)
-  const playIntent = useRef(0)
-  const resumeAt = useRef(0)
-  const restoringTime = useRef(false)
-  const activeSource = useRef(src)
-  const previousSource = useRef(src)
-  const manualIntent = useRef(false)
-  const slowTimer = useRef(0)
-  const [slow, setSlow] = useState(false)
+  const [state, setState] = useState(initial)
   const mayAutoplay = autoplay && !policy.manual
-
-  const clearSlowTimer = () => {
-    window.clearTimeout(slowTimer.current)
-    slowTimer.current = 0
-    setSlow(false)
-  }
-
-  const markLoading = () => {
-    setStatus('loading')
-    if (!slowTimer.current) {
-      slowTimer.current = window.setTimeout(() => setSlow(true), 10000)
-    }
-  }
-
-  const attach = (preload = 'metadata', retry = false) => {
-    const video = videoRef.current
-    if (!video) return null
-    video.preload = preload
-    // Calling load on every intersection discards the buffer. Only initialize
-    // a new source here; a retry is an explicit action by the visitor.
-    if (video.getAttribute('src') !== activeSource.current || retry) {
-      video.src = activeSource.current
-      video.load()
-    }
-    return video
-  }
-
-  const pause = () => {
-    const video = videoRef.current
-    playIntent.current += 1
-    if (!video) return
-    video.pause()
-    video.preload = 'metadata'
-    release(video)
-    clearSlowTimer()
-  }
-
-  const play = (manual = true, retry = false) => {
-    const video = videoRef.current
-    if (!video || document.hidden || !claim(video, manual)) return
-    manualPause.current = false
-    manualIntent.current = manual
-    const intent = ++playIntent.current
-    attach('auto', retry)
-    if (video.readyState < 3) markLoading()
-    // Keep this call in the tap/click stack so iOS can authorize playback.
-    const promise = video.play()
-    promise?.catch((error) => {
-      if (intent !== playIntent.current || error.name === 'AbortError') return
-      release(video)
-      clearSlowTimer()
-      setPaused(true)
-      setStatus(error.name === 'NotAllowedError' ? 'paused' : 'error')
-    })
-  }
-
-  const toggle = () => {
-    const video = videoRef.current
-    if (!video) return
-    if (video.paused) play(true, status === 'error')
-    else {
-      manualPause.current = true
-      pause()
-    }
-  }
-
-  // Called in the select's user-activation stack. Keep the playhead and playing
-  // state without reloading on scroll, losing audio, or loading untouched films.
-  const changeSource = (nextSource, preserveTime = true) => {
-    if (activeSource.current === nextSource) return
-    const video = videoRef.current
-    const attached = Boolean(video?.getAttribute('src'))
-    const wasPlaying = attached && !video.paused
-    if (!preserveTime) {
-      resumeAt.current = 0
-      restoringTime.current = false
-    } else if (attached && video.readyState >= 1 && !video.seeking && !restoringTime.current && Number.isFinite(video.currentTime)) {
-      resumeAt.current = video.currentTime
-    }
-    pause()
-    activeSource.current = nextSource
-    setStatus('idle')
-    setPaused(true)
-    if (!attached) return
-    if (wasPlaying) play(true)
-    else attach('metadata')
-  }
-
   useEffect(() => {
-    if (previousSource.current === src) return
-    previousSource.current = src
-    changeSource(src, false)
-  }, [src])
-
-  useEffect(() => {
-    const frame = frameRef.current
-    const video = videoRef.current
-    if (!frame || !video) return undefined
-    let unloadTimer = 0
-
-    const unload = () => {
-      if (!video.getAttribute('src')) return
-      if (video.readyState >= 1 && !video.seeking && !restoringTime.current && Number.isFinite(video.currentTime)) resumeAt.current = video.currentTime
-      pause()
-      video.removeAttribute('src')
-      video.load() // Stop off-screen network requests and release decoder memory.
-      setStatus('idle')
-    }
-
-    const warmObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(
-      ([entry]) => {
-        window.clearTimeout(unloadTimer)
-        if (entry.isIntersecting) {
-          if (mayAutoplay) attach('metadata')
-        } else {
-          pause()
-          unloadTimer = window.setTimeout(unload, 6000)
-        }
-      },
-      { rootMargin: '240px 0px', threshold: 0 },
-    )
-    const playObserver = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(
-      ([entry]) => {
-        visible.current = entry.isIntersecting && entry.intersectionRatio >= 0.2
-        if (visible.current && mayAutoplay && !manualPause.current && !document.hidden) play(false)
-        else if (!visible.current) pause()
-      },
-      { threshold: [0, 0.2, 0.5] },
-    )
-    const onVisibility = () => {
-      if (document.hidden) pause()
-      else if (visible.current && mayAutoplay && !manualPause.current) play(false)
-    }
-    warmObserver?.observe(frame)
-    playObserver?.observe(frame)
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      window.clearTimeout(unloadTimer)
-      window.clearTimeout(slowTimer.current)
-      slowTimer.current = 0
-      warmObserver?.disconnect()
-      playObserver?.disconnect()
-      document.removeEventListener('visibilitychange', onVisibility)
-      playIntent.current += 1
-      video.pause()
-      release(video)
-    }
-  }, [mayAutoplay])
-
-  const events = {
-    onLoadedMetadata: () => {
-      const video = videoRef.current
-      if (resumeAt.current > 0 && Number.isFinite(video.duration)) {
-        resumeAt.current = Math.min(resumeAt.current, Math.max(0, video.duration - 0.1))
-        restoringTime.current = true
-        video.currentTime = resumeAt.current
-      }
-    },
-    onSeeked: () => {
-      const video = videoRef.current
-      if (restoringTime.current && Math.abs(video.currentTime - resumeAt.current) < 0.2) {
-        resumeAt.current = 0
-        restoringTime.current = false
-      }
-    },
-    onCanPlay: () => {
-      clearSlowTimer()
-      setStatus((previous) => previous === 'playing' ? previous : 'ready')
-    },
-    onPlay: () => {
-      const video = videoRef.current
-      if (!video || video.paused || !video.getAttribute('src')) return
-      if (!claim(video, manualIntent.current || !autoplay)) {
-        video.pause()
-        return
-      }
-      setPaused(false)
-    },
-    onPlaying: () => {
-      clearSlowTimer()
-      setStatus('playing')
-      setPaused(false)
-    },
-    onPause: () => {
-      setPaused(true)
-      setStatus((previous) => previous === 'error' || previous === 'idle' ? previous : 'paused')
-      release(videoRef.current)
-    },
-    onWaiting: markLoading,
-    onError: () => {
-      clearSlowTimer()
-      setStatus('error')
-      setPaused(true)
-      release(videoRef.current)
-    },
-  }
-
-  return { frameRef, videoRef, status, paused, slow, policy, toggle, pause, changeSource, events }
+    if (!videoRef.current || !frameRef.current) return
+    setState(initial)
+    controller.current = manageVideo(videoRef.current, frameRef.current, src, mayAutoplay, setState)
+    return () => { controller.current.destroy(); controller.current = null }
+  }, [src, mayAutoplay])
+  return { ...state, frameRef, videoRef, policy, toggle: () => controller.current?.toggle(), pause: () => controller.current?.pause() }
 }

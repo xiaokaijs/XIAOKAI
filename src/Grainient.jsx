@@ -149,9 +149,9 @@ const Grainient = ({
       return undefined
     }
 
-    const frameInterval = 1000 / 24
-    const maxBufferWidth = 1600
-    const maxBufferPixels = 1400000
+    const frameInterval = 1000 / 20
+    const maxBufferWidth = 1024
+    const maxBufferPixels = 500000
     let disposed = false
     let renderer
     let gl

@@ -18,14 +18,13 @@ import {
 } from 'lucide-react'
 import Grainient from './Grainient.jsx'
 import { getPlaybackPolicy, useManagedVideo } from './mediaPlayback.js'
-import { resolveVideoQuality, videoSource } from './videoSources.js'
+import { videoSource } from './videoSources.js'
 import './media.css'
 
 const assetPath = (path) => {
   const optimized = path.includes('/media/posters/') ? path.replace(/\.jpg$/, '.webp') : path
   return `${import.meta.env.BASE_URL}${optimized.replace(/^\/+/, '')}`
 }
-const filmSource = videoSource
 const portfolioEmail = '3126976394@qq.com'
 
 async function copyTextToClipboard(text) {
@@ -388,10 +387,13 @@ function addMediaReveal(timeline, media, position = '<0.12') {
   if (!timeline || !media) return
 
   const frame = media.querySelector('.inline-media-frame')
-  const visual = frame?.querySelector('video, img')
+  const visual = frame?.querySelector('img:not(.media-poster), .media-poster')
+  const containsVideo = Boolean(frame?.querySelector('video'))
   const captionItems = media.querySelectorAll('figcaption > *')
 
-  if (frame) {
+  // Animated clipping over a decoding video can force extra compositing work.
+  // Keep the reveal treatment on images; let videos appear through the poster.
+  if (frame && !containsVideo) {
     timeline.fromTo(
       frame,
       { clipPath: 'inset(0 0 100% 0)' },
@@ -686,7 +688,7 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
         root
           .querySelectorAll('.inline-media.is-loop:not(.is-portrait) .inline-media-frame')
           .forEach((frame) => {
-            const visual = frame.querySelector('video, img')
+            const visual = frame.querySelector('img:not(.media-poster)')
             if (!visual) return
 
             gsap.fromTo(
@@ -787,23 +789,21 @@ function usePortfolioMotion(scopeRef) {
 function HeroVideo() {
   const [policy] = useState(getPlaybackPolicy)
   const playback = useManagedVideo({
-    src: filmSource(assetPath('/media/films/portfolio-hero-web.mp4'), policy),
+    src: videoSource(assetPath('/media/films/portfolio-hero-web.mp4'), policy),
     autoplay: true,
   })
-  const { videoRef, status, paused, toggle, events } = playback
-  const ready = status === 'playing' || status === 'ready' || status === 'paused'
+  const { videoRef, status, paused, toggle, hasFrame } = playback
 
   return (
     <>
       <img className="hero-poster" src={assetPath('/media/posters/portfolio-hero.jpg')} alt="" width="1280" height="720" fetchPriority="high" decoding="async" />
       <video
         ref={(video) => { videoRef.current = video; playback.frameRef.current = video }}
-        className={`hero-video ${ready ? 'is-ready' : ''}`}
+        className={`hero-video ${hasFrame ? 'is-ready' : ''}`}
         muted
         loop
         playsInline
         preload="none"
-        {...events}
         aria-hidden="true"
       />
       <button
@@ -816,7 +816,7 @@ function HeroVideo() {
         {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
       </button>
       {status === 'error' && <span className="hero-media-status" role="status">背景视频暂时无法加载，可点播放重试；下滑即可查看作品</span>}
-      {status === 'loading' && playback.slow && <span className="hero-media-status" role="status">正在缓冲背景视频，作品内容已可浏览</span>}
+      {status === 'loading' && playback.slow && <span className="hero-media-status" role="status">视频加载较慢，可继续下滑查看作品</span>}
     </>
   )
 }
@@ -922,13 +922,10 @@ function SectionHeading({ index, label, title, description, inverse = false }) {
 function InlineMedia({ media, primary = false }) {
   const isLoop = media.playback === 'loop'
   const [policy] = useState(getPlaybackPolicy)
-  const [quality, setQuality] = useState('auto')
-  const playback = useManagedVideo({ src: filmSource(media.src, policy), autoplay: isLoop })
-  const { frameRef, videoRef, status, paused, slow, toggle, pause, changeSource, events } = playback
-  const highSource = filmSource(media.src, policy, 'high')
-  const qualityLabel = { high: '高清', balanced: '流畅', data: '省流' }[resolveVideoQuality(policy)]
-  const showPoster = status === 'idle' || status === 'error' || (status === 'loading' && (videoRef.current?.readyState || 0) < 2)
-  const showStart = paused && (status === 'idle' || status === 'error' || (policy.manual && status !== 'loading'))
+  const playback = useManagedVideo({ src: videoSource(media.src, policy), autoplay: isLoop })
+  const { frameRef, videoRef, status, paused, slow, toggle, pause, hasFrame } = playback
+  const highSource = media.src
+  const showStart = !hasFrame && paused && status !== 'loading'
 
   return (
     <figure
@@ -942,19 +939,18 @@ function InlineMedia({ media, primary = false }) {
           <>
           <video
             ref={videoRef}
-            controls={!isLoop}
+            controls={!isLoop && hasFrame}
             muted={isLoop}
             loop={isLoop}
             playsInline
             preload="none"
-            {...events}
             aria-label={`${media.title} 视频`}
           >
             当前浏览器不支持视频播放。
           </video>
-          <img className={`media-poster ${showPoster ? '' : 'is-hidden'}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
+          <img className={`media-poster ${hasFrame ? 'is-hidden' : ''}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
           {showStart && <button className="media-start" type="button" onClick={toggle} aria-label={`播放${media.title}`}><Play size={22} fill="currentColor" /><span>{status === 'error' ? '重新加载视频' : '点击播放'}</span></button>}
-          {status === 'loading' && <span className="media-status" role="status">{slow ? '正在缓冲，可在下方画质选项中切换流畅或省流' : '正在缓冲…'}</span>}
+          {status === 'loading' && slow && <span className="media-status" role="status">视频加载较慢，正在缓冲…</span>}
           {status === 'error' && <span className="media-status is-error" role="status">暂时无法加载，可重试或<a href={highSource} target="_blank" rel="noreferrer" onClick={pause}>直接打开高清版</a></span>}
           </>
         )}
@@ -975,22 +971,9 @@ function InlineMedia({ media, primary = false }) {
           <div className="media-caption-kicker">
             <span className="media-sequence">{media.sequence}</span>
             <span className="media-eyebrow">{media.eyebrow}</span>
-            {media.type === 'video' && <>
-              <label className="media-quality">
-                <span>画质</span>
-                <select aria-label={`${media.title}播放画质`} value={quality} onChange={(event) => {
-                  const nextQuality = event.target.value
-                  setQuality(nextQuality)
-                  changeSource(filmSource(media.src, policy, nextQuality))
-                }}>
-                  <option value="auto">自动 · {qualityLabel}</option>
-                  <option value="high">高清</option>
-                  <option value="balanced">流畅</option>
-                  <option value="data">省流</option>
-                </select>
-              </label>
+            {media.type === 'video' && (
               <a className="media-original-link" href={highSource} target="_blank" rel="noreferrer" onClick={pause}>打开高清版 <ArrowUpRight size={12} /></a>
-            </>}
+            )}
           </div>
           <h3>{media.title}</h3>
         </div>
@@ -1051,12 +1034,25 @@ function App() {
   usePortfolioMotion(appRef)
   useEffect(() => {
     if (getPlaybackPolicy().manual) return undefined
-    if ('requestIdleCallback' in window) {
-      const task = window.requestIdleCallback(() => setBackgroundEnabled(true), { timeout: 1800 })
-      return () => window.cancelIdleCallback(task)
+    const hero = appRef.current?.querySelector('.hero')
+    if (!hero || !('IntersectionObserver' in window)) return undefined
+    let idleTask
+    // The opaque Hero covers the gradient. Give its video the first network
+    // and GPU work, then initialize the shader when the next section appears.
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.intersectionRatio >= 0.8) return
+      observer.disconnect()
+      if (window.requestIdleCallback) {
+        idleTask = window.requestIdleCallback(() => setBackgroundEnabled(true), { timeout: 1200 })
+      } else {
+        setBackgroundEnabled(true)
+      }
+    }, { threshold: [0.8] })
+    observer.observe(hero)
+    return () => {
+      observer.disconnect()
+      if (idleTask !== undefined) window.cancelIdleCallback(idleTask)
     }
-    const timer = window.setTimeout(() => setBackgroundEnabled(true), 500)
-    return () => window.clearTimeout(timer)
   }, [])
 
   return (

@@ -425,10 +425,9 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
     if (!root) return undefined
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const hasDeepLink = Boolean(window.location.hash && window.location.hash !== '#top') || performance.now() > 1800
+    const skipOpening = Boolean(window.location.hash && window.location.hash !== '#top') || performance.now() > 1800
     let cancelled = false
     let desktopMotion
-    let deepLinkFrame = 0
     let refreshTimer = 0
     const previousScrollRestoration = window.history.scrollRestoration
 
@@ -450,7 +449,7 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
     const context = gsap.context(() => {
       const opening = root.querySelector('.hero-opening')
 
-      if (hasDeepLink) {
+      if (skipOpening) {
         gsap.set(opening, { display: 'none' })
       } else {
         const openingTimeline = gsap.timeline({ defaults: { ease: 'power4.out' } })
@@ -709,31 +708,14 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
       })
     }, root)
 
-    const alignDeepLink = () => {
-      if (!hasDeepLink || cancelled) return
-
-      const targetId = window.location.hash.slice(1)
-      const target = document.getElementById(targetId)
-      if (!target) return
-
-      const previousScrollBehavior = document.documentElement.style.scrollBehavior
-      document.documentElement.style.scrollBehavior = 'auto'
-      target.scrollIntoView({ block: 'start' })
-      document.documentElement.style.scrollBehavior = previousScrollBehavior
-      ScrollTrigger.update()
-    }
-
     const scheduleRefresh = () => {
       if (cancelled) return
       window.clearTimeout(refreshTimer)
       refreshTimer = window.setTimeout(() => {
         if (cancelled) return
         ScrollTrigger.refresh()
-        alignDeepLink()
       }, 80)
     }
-
-    if (hasDeepLink) deepLinkFrame = window.requestAnimationFrame(alignDeepLink)
 
     if (document.fonts?.ready) {
       document.fonts.ready.then(scheduleRefresh)
@@ -743,7 +725,6 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
 
     return () => {
       cancelled = true
-      window.cancelAnimationFrame(deepLinkFrame)
       window.clearTimeout(refreshTimer)
       window.history.scrollRestoration = previousScrollRestoration
       desktopMotion?.revert()
@@ -754,6 +735,8 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
 
 function usePortfolioMotion(scopeRef) {
   useLayoutEffect(() => {
+    // Position the initial fragment on mount. By the time fonts or animation
+    // chunks arrive the visitor may already be watching a different work.
     const hash = window.location.hash.slice(1)
     if (hash && hash !== 'top') document.getElementById(hash)?.scrollIntoView({ behavior: 'instant' })
   }, [])

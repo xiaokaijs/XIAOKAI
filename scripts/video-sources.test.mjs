@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
-import { hasFastMediaTransfer, initialInlineSource, quickVideoSource, videoSource } from '../src/videoSources.js'
+import { hasFastMediaTransfer, initialInlineSource, preferredVideoRoute, quickVideoSource, videoSource } from '../src/videoSources.js'
 
 const desktop = { compact: false, limited: false }
 const path = '/XIAOKAI/media/films/portfolio-hero-web.mp4'
@@ -35,6 +35,35 @@ test('start small until a recent, uncached video actually transferred quickly fr
 test('source selection preserves the host, site prefix, suffix and non-film paths', () => {
   assert.equal(videoSource(`https://example.org${path}?demo=1#t=5`, desktop), `https://example.org/XIAOKAI/media/stream/portfolio-hero-web.mp4?demo=1#t=5`)
   assert.equal(videoSource('/XIAOKAI/media/dagger.webp', desktop), '/XIAOKAI/media/dagger.webp')
+})
+
+test('the canonical deployment routes only the four measured quick files to its exact release', () => {
+  const location = new URL('https://xiaokaijs.github.io/XIAOKAI/#character-rendering')
+  const revision = 'c'.repeat(40)
+  for (const file of ['stylized-breakdown-web.mp4', 'taptap-first-light.mp4', 'pcg-demo.mp4', 'mmd03-middle-loop.mp4']) {
+    const relative = `/XIAOKAI/media/quick/${file}?v=1#t=3`
+    const expected = `https://raw.githubusercontent.com/xiaokaijs/XIAOKAI/${revision}/public/media/quick/${file}?v=1#t=3`
+    assert.equal(preferredVideoRoute(relative, location, true, revision), expected)
+    assert.equal(preferredVideoRoute(`${location.origin}${relative}`, location, true, revision), expected)
+    for (const folder of ['mobile', 'stream', 'films']) {
+      const source = relative.replace('/quick/', `/${folder}/`)
+      assert.equal(preferredVideoRoute(source, location, true, revision), source)
+    }
+  }
+  for (const source of ['/XIAOKAI/media/quick/portfolio-hero-web.mp4', '/XIAOKAI/media/quick/vr-extension-demo.mp4',
+    '/other/media/quick/taptap-first-light.mp4', 'https://example.org/XIAOKAI/media/quick/taptap-first-light.mp4']) {
+    assert.equal(preferredVideoRoute(source, location, true, revision), source)
+  }
+})
+
+test('local copies, offline sessions, preview paths and forks keep their own files', () => {
+  const source = '/XIAOKAI/media/quick/taptap-first-light.mp4'
+  const locations = ['http://localhost:5173/XIAOKAI/', 'file:///E:/portfolio/index.html',
+    'https://somefork.github.io/XIAOKAI/', 'https://xiaokaijs.github.io/XIAOKAI/pr/42/', 'https://xiaokaijs.github.io/other/']
+  for (const address of locations) assert.equal(preferredVideoRoute(source, new URL(address), true), source)
+  const location = new URL('https://xiaokaijs.github.io/XIAOKAI/')
+  assert.equal(preferredVideoRoute(source, location, false), source)
+  assert.equal(preferredVideoRoute(source, location, true, 'main'), source)
 })
 
 function hasFastStart(file) {

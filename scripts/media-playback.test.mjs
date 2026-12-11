@@ -9,6 +9,10 @@ class Film extends EventTarget {
     super()
     Object.assign(this, { src: '', paused: true, readyState: 0, networkState: 0, duration: 30, currentTime: 0, loads: 0, plays: 0, buffered: { length: 0 } })
   }
+  get src() { return this.url }
+  set src(value) {
+    this.url = value; this.error = null; this.readyState = 0; this.currentTime = 0; this.buffered = { length: 0 }
+  }
   getAttribute() { return this.src || null }
   removeAttribute() { this.src = '' }
   getBoundingClientRect() { return { top: this.visible ? 0 : 1100, bottom: this.visible ? 480 : 1580 } }
@@ -24,8 +28,13 @@ class Film extends EventTarget {
   }
 }
 
+let pageClock = 0
+
 function harness(t) {
   let now = 0, sequence = 0
+  pageClock += 1000000
+  const start = pageClock
+  t.mock.method(performance, 'now', () => start + now)
   const timers = new Map(), players = []
   globalThis.window = {
     innerHeight: 900,
@@ -132,6 +141,177 @@ test('autoplay policy rejection offers a manual retry on the same source', async
   assert.equal(film.state.status, 'paused'); assert.equal(film.state.hasFrame, false)
   film.play = nativePlay; film.tap(); film.decode()
   assert.equal(film.state.status, 'playing'); assert.equal(film.loads, 0)
+})
+
+const tapSrc = '/XIAOKAI/media/quick/stylized-breakdown-web.mp4'
+
+function deployedFilm(t) {
+  const env = harness(t)
+  window.location = new URL('https://xiaokaijs.github.io/XIAOKAI/#character-rendering')
+  const film = env.watch(false, tapSrc)
+  film.show(true)
+  return { env, film }
+}
+
+test('a release film waits for the tap; a real media error retries on-site once at the playhead with sound', async t => {
+  const { env, film } = deployedFilm(t)
+  env.advance(10000); assert.equal(film.src, '')
+  film.muted = false; film.volume = 0.68; film.tap()
+  assert.match(film.src, /^https:\/\/raw\.githubusercontent\.com\//)
+  assert.equal(film.crossOrigin, 'anonymous')
+  film.decode(false); film.currentTime = 13.4
+  film.error = { code: 3 }; film.fire('error')
+  assert.equal(film.src, tapSrc); assert.equal(film.plays, 2)
+  film.readyState = 1; film.fire('loadedmetadata'); assert.equal(film.currentTime, 13.4)
+  assert.equal(film.muted, false); assert.equal(film.volume, 0.68)
+  film.fire('seeked'); film.decode(false)
+  film.error = { code: 2 }; film.fire('error'); env.advance(30000)
+  assert.equal(film.state.status, 'error'); assert.equal(film.plays, 2)
+  film.tap(); assert.equal(film.src, tapSrc)
+})
+
+test('first-frame watchdog waits for ranges that grow, even on a slow transfer, then recovers once on idle', t => {
+  const { env, film } = deployedFilm(t)
+  film.tap()
+  const alternate = film.src
+  let end = 0
+  film.readyState = 1; film.fire('loadedmetadata')
+  film.buffered = { length: 1, start: () => 0, end: () => end }
+  for (let i = 0; i < 8; i++) {
+    env.advance(3000); end += 0.2; film.fire('progress'); assert.equal(film.src, alternate)
+  }
+  env.advance(1500); film.fire('progress'); env.advance(1999); assert.equal(film.src, alternate)
+  env.advance(1); assert.equal(film.src, tapSrc); assert.equal(film.plays, 2)
+  film.decode(false); env.advance(30000); assert.equal(film.plays, 2)
+})
+
+test('a raw connection with no response switches once after 3.5 seconds', t => {
+  const { env, film } = deployedFilm(t)
+  film.tap(); const alternate = film.src
+  env.advance(3499); assert.equal(film.src, alternate)
+  env.advance(1); assert.equal(film.src, tapSrc); assert.equal(film.plays, 2)
+  film.readyState = 2; film.fire('waiting'); env.advance(7000); assert.equal(film.plays, 2)
+})
+
+test('a loop that retries on-site retains automatic priority and yields to the next visible loop', t => {
+  const env = harness(t)
+  window.location = new URL('https://xiaokaijs.github.io/XIAOKAI/')
+  const src = '/XIAOKAI/media/quick/pcg-demo.mp4'
+  const loop = env.watch(true, src), next = env.watch(true)
+  loop.muted = true; loop.show(true); env.advance(200)
+  assert.match(loop.src, /^https:\/\/raw\.githubusercontent\.com\//)
+  env.advance(3500); assert.equal(loop.src, src); assert.equal(loop.muted, true)
+  loop.decode(); next.show(true); env.advance(200)
+  assert.equal(next.paused, false); assert.equal(loop.paused, true)
+})
+
+for (const failure of ['network error', 'no incoming data']) {
+  test(`a ${failure} bypasses the host for subsequent films on this page, then expires`, t => {
+    const { env, film } = deployedFilm(t)
+    film.tap()
+    if (failure === 'network error') { film.error = { code: 2 }; film.fire('error') }
+    else env.advance(3500)
+    assert.equal(film.src, tapSrc)
+    const secondSrc = '/XIAOKAI/media/quick/taptap-first-light.mp4'
+    const second = env.watch(false, secondSrc); second.show(true); second.tap()
+    assert.equal(second.src, secondSrc); second.decode()
+    env.advance(120001)
+    const third = env.watch(false, '/XIAOKAI/media/quick/mmd03-middle-loop.mp4')
+    third.show(true); third.tap(); assert.match(third.src, /^https:\/\/raw\.githubusercontent\.com\//)
+  })
+}
+
+test('a browser gesture refusal and a file-specific decoder failure do not mark the host offline', async t => {
+  const { env, film } = deployedFilm(t)
+  film.play = () => Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+  film.tap(); await Promise.resolve()
+  const second = env.watch(false, '/XIAOKAI/media/quick/taptap-first-light.mp4')
+  second.show(true); second.tap(); assert.match(second.src, /^https:\/\/raw\.githubusercontent\.com\//)
+  second.error = { code: 3 }; second.fire('error'); second.decode()
+  const third = env.watch(false, '/XIAOKAI/media/quick/pcg-demo.mp4')
+  third.show(true); third.tap(); assert.match(third.src, /^https:\/\/raw\.githubusercontent\.com\//)
+})
+
+for (const report of ['media error 4', 'NotSupportedError']) {
+  for (const worksOnSite of [true, false]) {
+    test(`after ${report}, subsequent films bypass raw only if the same encode plays on-site (plays: ${worksOnSite})`, async t => {
+      const { env, film } = deployedFilm(t)
+      if (report === 'media error 4') {
+        film.tap(); film.error = { code: 4 }; film.fire('error')
+      } else {
+        const play = film.play.bind(film)
+        film.play = () => { film.play = play; return Promise.reject(new DOMException('Source not supported', 'NotSupportedError')) }
+        film.tap(); await Promise.resolve()
+      }
+      assert.equal(film.src, tapSrc)
+      if (worksOnSite) film.decode()
+      else { film.error = { code: 4 }; film.fire('error') }
+      const nextSource = '/XIAOKAI/media/quick/taptap-first-light.mp4'
+      const next = env.watch(false, nextSource)
+      next.show(true); next.tap()
+      if (worksOnSite) assert.equal(next.src, nextSource)
+      else assert.match(next.src, /^https:\/\/raw\.githubusercontent\.com\//)
+    })
+  }
+}
+
+test('a native pause already visible on the element cancels a due watchdog before its pause event arrives', t => {
+  const { env, film } = deployedFilm(t)
+  film.tap(); const alternate = film.src
+  env.advance(3400); film.paused = true; env.advance(100); film.fire('pause')
+  assert.equal(film.src, alternate); assert.equal(film.plays, 1)
+})
+
+for (const action of ['pause', 'scroll away', 'hide page']) {
+  test(`pending route switch is cancelled on ${action}`, t => {
+    const { env, film } = deployedFilm(t)
+    film.tap(); env.advance(1600)
+    if (action === 'pause') film.pause()
+    if (action === 'scroll away') film.show(false)
+    if (action === 'hide page') { document.hidden = true; document.dispatchEvent(new Event('visibilitychange')) }
+    env.advance(10000); assert.notEqual(film.src, tapSrc); assert.equal(film.plays, 1); assert.equal(film.paused, true)
+  })
+}
+
+test('an asynchronous decode rejection retries, whereas a permission rejection keeps the original route', async t => {
+  const { env, film } = deployedFilm(t)
+  const play = film.play.bind(film)
+  film.play = () => Promise.reject(new DOMException('Blocked', 'NotAllowedError'))
+  film.tap(); await Promise.resolve(); env.advance(10000)
+  assert.equal(film.state.status, 'paused'); assert.notEqual(film.src, tapSrc)
+  film.play = () => { film.play = play; return Promise.reject(new DOMException('Format', 'NotSupportedError')) }
+  film.tap(); await Promise.resolve(); assert.equal(film.src, tapSrc); assert.equal(film.plays, 1)
+  film.decode(); assert.equal(film.state.status, 'playing')
+})
+
+test('a native seek does not trigger a route switch even across a long wait', t => {
+  const { env, film } = deployedFilm(t)
+  film.tap(); film.decode(); const alternate = film.src
+  film.readyState = 2; film.fire('waiting'); env.advance(4500)
+  film.seeking = true; film.fire('seeking'); film.fire('waiting'); env.advance(25000)
+  assert.equal(film.src, alternate); assert.equal(film.plays, 1)
+})
+
+test('a sustained mid-film outage resumes once at the same timestamp, only after six seconds without progress', t => {
+  const { env, film } = deployedFilm(t)
+  film.tap(); film.decode(false)
+  const alternate = film.src
+  film.currentTime = 8; film.readyState = 2
+  let buffered = 8.1
+  film.buffered = { length: 1, start: () => 0, end: () => buffered }
+  film.fire('waiting'); env.advance(3200)
+  buffered = 8.8; film.fire('progress'); env.advance(3200)
+  assert.equal(film.src, alternate)
+  film.readyState = 4; film.fire('playing'); env.advance(7000)
+  assert.equal(film.src, alternate)
+  film.currentTime = 9.4; film.readyState = 2; film.fire('waiting')
+  env.advance(5000); film.currentTime = 9.7; env.advance(1000)
+  assert.equal(film.src, alternate)
+  env.advance(5999); assert.equal(film.src, alternate)
+  env.advance(1); assert.equal(film.src, tapSrc); assert.equal(film.plays, 2)
+  film.readyState = 1; film.fire('loadedmetadata'); assert.equal(film.currentTime, 9.7)
+  film.fire('seeked'); film.decode(false); film.readyState = 2; film.fire('waiting'); env.advance(6500)
+  assert.equal(film.src, tapSrc); assert.equal(film.plays, 2)
 })
 
 for (const enterFirst of [true, false]) {

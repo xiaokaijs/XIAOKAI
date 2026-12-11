@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { initialInlineSource, noteSlowMediaTransfer, quickVideoSource } from './videoSources.js'
+import { initialInlineSource, noteSlowMediaTransfer, preferredVideoRoute, quickVideoSource } from './videoSources.js'
 
 export function getPlaybackPolicy() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
@@ -14,6 +14,8 @@ export function getPlaybackPolicy() {
 // callbacks for entering and leaving the viewport can arrive in either order.
 let active = null
 let warm = null
+let retryAlternateAfter = 0
+const routeCooldown = 120000
 
 function forget(player) {
   if (active === player) active = null
@@ -58,6 +60,15 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let retireTimer = 0
   let disposed = false
   let selectedSource = null
+  let preferSite = false
+  let usingAlternate = false
+  let confirmSiteSource = null
+  let sourcePlayed = false
+  let rebuffering = false
+  let routeTimer = 0
+  let lastReady = 0
+  let lastBuffered = 0
+  let lastPlayhead = 0
 
   function set(patch) {
     if (disposed || !Object.keys(patch).some(key => state[key] !== patch[key])) return
@@ -69,29 +80,96 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     window.clearTimeout(slowTimer)
     window.clearTimeout(downshiftTimer)
     window.clearTimeout(stallTimer)
+    window.clearTimeout(routeTimer)
+    routeTimer = 0
+    rebuffering = false
     slowTimer = 0
     downshiftTimer = 0
     stallTimer = 0
     set({ slow: false })
   }
 
+  function switchSource(next) {
+    if (!restoring && Number.isFinite(video.currentTime) && video.currentTime > 0) resumeAt = video.currentTime
+    restoring = resumeAt > 0
+    selectedSource = next
+    clearWait()
+    set({ status: 'loading', hasFrame: false })
+    play(player.manual, true)
+  }
+
+  function trySiteRoute(cause) {
+    if (!usingAlternate || !wanted || active !== player || document.hidden || !inView()) return false
+    const code = video.error?.code
+    if (cause === 'stalled' || cause === 'NetworkError' || code === 2) {
+      retryAlternateAfter = performance.now() + routeCooldown
+    } else if (code !== 3 && (code === 4 || cause === 'NotSupportedError')) {
+      // Chromium can report an unreachable resource as an unsupported format.
+      // Successful playback of identical bytes on Pages distinguishes the two.
+      confirmSiteSource = selectedSource
+    }
+    preferSite = true
+    switchSource(selectedSource)
+    return true
+  }
+
+  // After a seek the browser may have several disjoint ranges. Only the one
+  // around the playhead helps it resume this shot.
+  function bufferedEnd() {
+    const ranges = video.buffered
+    for (let index = 0; index < ranges.length; index++) {
+      if (ranges.start(index) <= video.currentTime + 0.1 && ranges.end(index) >= video.currentTime - 0.1) return ranges.end(index)
+    }
+    return 0
+  }
+
+  function shouldWatchRoute() {
+    return usingAlternate && (!sourcePlayed || rebuffering) && wanted && active === player &&
+      !document.hidden && !video.paused && !video.seeking && !video.ended && (!sourcePlayed || !restoring) && video.readyState < 3
+  }
+
+  function mediaAdvanced(end) {
+    return video.readyState > lastReady || end > lastBuffered || video.currentTime > lastPlayhead + 0.02
+  }
+
+  function watchRoute() {
+    if (!shouldWatchRoute()) return
+    const end = bufferedEnd()
+    if (routeTimer && !mediaAdvanced(end)) return
+    lastReady = routeTimer ? Math.max(lastReady, video.readyState) : video.readyState
+    lastBuffered = routeTimer ? Math.max(lastBuffered, end) : end
+    lastPlayhead = video.currentTime
+    if (stallTimer) {
+      window.clearTimeout(stallTimer)
+      stallTimer = window.setTimeout(expireWait, 20000)
+    }
+    window.clearTimeout(routeTimer)
+    routeTimer = window.setTimeout(() => {
+      if (!shouldWatchRoute()) {
+        routeTimer = 0
+        return
+      }
+      if (mediaAdvanced(bufferedEnd())) watchRoute()
+      else {
+        routeTimer = 0
+        trySiteRoute('stalled')
+      }
+    }, sourcePlayed ? 6000 : 3500)
+  }
+
   function wait() {
-    if (!wanted || active !== player || video.paused || document.hidden || video.readyState >= 3) return
+    if (!wanted || active !== player || video.paused || document.hidden || video.seeking || video.readyState >= 3) return
     set({ status: 'loading' })
     if (!slowTimer) slowTimer = window.setTimeout(() => {
       if (wanted && !video.paused && active === player) set({ slow: true })
     }, 2600)
-    const source = video.getAttribute('src')
+    watchRoute()
+    const source = selectedSource || video.getAttribute('src')
     if (source && quickVideoSource(source) !== source && !downshiftTimer) {
       downshiftTimer = window.setTimeout(() => {
         if (!wanted || active !== player || video.paused || video.readyState >= 3 || document.hidden) return
-        const fromUser = player.manual
-        const position = restoring ? resumeAt : video.currentTime
-        selectedSource = quickVideoSource(source)
         noteSlowMediaTransfer()
-        detach()
-        if (position > 0 && Number.isFinite(position)) resumeAt = position
-        play(fromUser)
+        switchSource(quickVideoSource(source))
       }, 3000)
     }
     if (!stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
@@ -153,7 +231,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     }, 850)
   }
 
-  function play(manual) {
+  function play(manual, replace = false) {
     window.clearTimeout(startTimer)
     if (document.hidden || !claim(player, manual)) return
     window.clearTimeout(retireTimer)
@@ -163,9 +241,14 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     video.preload = 'auto'
     // Assigning src already schedules resource selection. Keep a healthy
     // resource attached through pauses and let the browser buffer/retry it.
-    if (!attached()) {
+    if (!attached() || replace) {
       selectedSource ??= initialInlineSource(src)
-      video.src = selectedSource
+      const useSite = preferSite || performance.now() < retryAlternateAfter
+      const route = useSite ? selectedSource : preferredVideoRoute(selectedSource)
+      usingAlternate = route !== selectedSource
+      if (usingAlternate) video.crossOrigin = 'anonymous'
+      sourcePlayed = false
+      video.src = route
     }
     else if (video.error) video.load()
     set({ paused: false })
@@ -173,10 +256,11 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (video.readyState < 3) wait()
     promise?.catch(error => {
       if (disposed || generation !== intent || error.name === 'AbortError') return
+      const blocked = error.name === 'NotAllowedError'
+      if (!blocked && trySiteRoute(error.name)) return
       wanted = false
       userPaused = true
       clearWait()
-      const blocked = error.name === 'NotAllowedError'
       set({ status: blocked ? 'paused' : 'error', paused: true, hasFrame: blocked && state.hasFrame })
     })
   }
@@ -192,12 +276,18 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
 
   const events = {
     loadedmetadata() {
+      watchRoute()
       if (!attached() || !resumeAt || !Number.isFinite(video.duration)) return
       restoring = true
       video.currentTime = Math.min(resumeAt, Math.max(0, video.duration - 0.1))
     },
+    seeking: clearWait,
     seeked() {
-      if (video.readyState >= 1 && !video.seeking) { restoring = false; resumeAt = 0 }
+      if (video.readyState >= 1 && !video.seeking) {
+        restoring = false
+        resumeAt = 0
+        watchRoute()
+      }
     },
     loadeddata() { if (attached() && video.readyState >= 2) set({ hasFrame: true }) },
     canplay() {
@@ -217,6 +307,11 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     },
     playing() {
       if (!attached() || video.paused || !wanted || active !== player) return
+      if (confirmSiteSource === video.getAttribute('src')) {
+        retryAlternateAfter = performance.now() + routeCooldown
+        confirmSiteSource = null
+      }
+      sourcePlayed = true
       clearWait()
       set({ status: 'playing', paused: false, hasFrame: true })
     },
@@ -228,9 +323,15 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     ended() {
       if (attached() && video.ended) { userPaused = true; pause() }
     },
-    waiting: wait,
+    waiting() {
+      if (usingAlternate && sourcePlayed && !video.seeking && !restoring) rebuffering = true
+      wait()
+    },
+    progress: watchRoute,
     error() {
       if (!attached() || !video.error) return
+      if (video.error.code === 1) { userPaused = true; pause(); return }
+      if (trySiteRoute()) return
       wanted = false
       userPaused = true
       intent++
@@ -266,6 +367,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       window.clearTimeout(slowTimer)
       window.clearTimeout(downshiftTimer)
       window.clearTimeout(stallTimer)
+      window.clearTimeout(routeTimer)
       observer?.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)
       for (const [event, listener] of Object.entries(events)) video.removeEventListener(event, listener)

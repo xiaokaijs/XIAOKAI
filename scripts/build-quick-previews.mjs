@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rename, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
+import { buildInlineStarts, mp4Boxes, startClips } from './build-inline-starts.mjs'
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -28,6 +29,7 @@ const clips = {
 
 const names = process.argv.length > 2 ? [...new Set(process.argv.slice(2))] : Object.keys(clips)
 if (names.some(name => !Object.hasOwn(clips, name))) throw new Error('Unknown clip name')
+const rebuildStarts = names.some(name => startClips.includes(name))
 await Promise.all([mkdir(join(root, 'tmp'), { recursive: true }), mkdir(output, { recursive: true })])
 const stage = await mkdtemp(join(root, 'tmp', 'quick-'))
 
@@ -44,13 +46,7 @@ async function probe(path, withPackets = false) {
 
 function boxOffsets(data) {
   const offsets = new Map()
-  for (let i = 0; i + 8 <= data.length;) {
-    const type = data.toString('ascii', i + 4, i + 8)
-    const size = data.readUInt32BE(i)
-    if (!offsets.has(type)) offsets.set(type, i)
-    if (size < 8 || i + size > data.length) throw new Error(`Invalid ${type} box at ${i}`)
-    i += size
-  }
+  for (const { type, pos } of mp4Boxes(data)) if (!offsets.has(type)) offsets.set(type, pos)
   return offsets
 }
 
@@ -72,11 +68,24 @@ async function encode(name) {
   const prepared = join(stage, `${name}.mp4`)
   const original = await probe(source)
   const audio = original.streams.some(s => s.codec_type === 'audio')
-  const frontIndex = audio || name === 'portfolio-hero-web'
+  const isHero = name === 'portfolio-hero-web'
+  const frontIndex = audio || isHero
   const gop = audio ? fps : fps * 2
+  const resized = `fps=${fps},scale=${width}:-2:flags=lanczos,setsar=1`
+  // Rotate the complete loop on a frame boundary. The first decoded frame
+  // shows the artwork, and the original opening follows the final shot.
+  const cutFrame = Math.round(3.45 * fps)
+  const videoArgs = isHero ? [
+    '-filter_complex_threads', '2', '-filter_complex',
+    `[0:v]${resized},split[main][intro];` +
+    `[main]trim=start_frame=${cutFrame},setpts=PTS-STARTPTS[body];` +
+    `[intro]trim=end_frame=${cutFrame},setpts=PTS-STARTPTS[opening];` +
+    '[body][opening]concat=n=2:v=1:a=0[loop]',
+    '-map', '[loop]', '-force_key_frames', '0.5',
+  ] : ['-map', '0:v:0', '-vf', resized]
   await run('ffmpeg', ['-hide_banner', '-v', 'error', '-nostdin', '-n', '-threads', '2', '-i', source,
-    '-map', '0:v:0', ...(audio ? ['-map', '0:a:0', '-ac', '1', '-ar', '32000', '-c:a', 'aac', '-b:a', '36k'] : ['-an']),
-    '-vf', `fps=${fps},scale=${width}:-2:flags=lanczos,setsar=1`, '-c:v', 'libx264', '-threads', '3',
+    ...videoArgs, ...(audio ? ['-map', '0:a:0', '-ac', '1', '-ar', '32000', '-c:a', 'aac', '-b:a', '36k'] : ['-an']),
+    '-c:v', 'libx264', '-threads', '3',
     '-preset', 'slow', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-b:v', `${bitrate}k`,
     '-maxrate', `${maxrate}k`, '-bufsize', '58k', '-x264-params', 'vbv-init=0.5',
     '-g', String(gop), '-keyint_min', String(gop), '-sc_threshold', '0',
@@ -107,3 +116,4 @@ await Promise.all(Array.from({ length: Math.min(names.length, 2) }, async () => 
   while (names.length) await encode(names.shift())
 }))
 await rmdir(stage)
+if (rebuildStarts) await buildInlineStarts()

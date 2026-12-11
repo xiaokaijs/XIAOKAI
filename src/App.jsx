@@ -804,22 +804,11 @@ function HeroVideo() {
     window.portfolioIntroVideo = video
     host.current.appendChild(video)
 
-    // The original edit opens with a near-black slate. Skip it on first entry
-    // only if this frame is already buffered. Subsequent loops use the full edit.
-    const firstArtwork = 3.45
-    let cued = false
     const reveal = () => {
-      if (video.readyState < 2 || video.seeking || video.classList.contains('is-ready')) return
-      if (video.currentTime >= firstArtwork - 0.09) {
-        video.classList.add('is-ready')
-        cued = true
-      } else if (!cued && video.buffered.length && video.buffered.start(0) <= video.currentTime && video.buffered.end(0) > firstArtwork + 0.15) {
-        cued = true
-        video.currentTime = firstArtwork
-      }
+      if (video.readyState >= 2) video.classList.add('is-ready')
     }
     const clear = () => { video.classList.remove('is-ready') }
-    const mediaEvents = ['loadeddata', 'playing', 'progress', 'timeupdate', 'seeked']
+    const mediaEvents = ['loadeddata', 'playing']
     for (const event of mediaEvents) video.addEventListener(event, reveal)
     video.addEventListener('emptied', clear)
     reveal()
@@ -829,7 +818,7 @@ function HeroVideo() {
     let mounted = true
     queueMicrotask(() => {
       if (!mounted) return
-      const src = assetPath('/media/quick/portfolio-hero-web.mp4')
+      const src = document.head.dataset.heroVideo
       controller.current = manageVideo(video, host.current.parentElement, src, !getPlaybackPolicy().manual, setPlayback)
     })
     return () => {

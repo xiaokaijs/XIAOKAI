@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head>
+  <head data-hero-video="%BASE_URL%media/quick/portfolio-hero-web.mp4?v=artwork-first">
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
@@ -21,7 +21,7 @@
         video.muted = true
         video.playsInline = true
         video.preload = 'auto'
-        video.src = '%BASE_URL%media/quick/portfolio-hero-web.mp4'
+        video.src = document.head.dataset.heroVideo
         window.portfolioIntroVideo = video
       })()
     </script>

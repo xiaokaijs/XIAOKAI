@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { initialInlineSource, noteSlowMediaTransfer, preferredVideoRoute, quickVideoSource } from './videoSources.js'
+import { initialInlineSource, noteSlowMediaTransfer, preferredVideoRoute, probeVideoRoute, quickVideoSource } from './videoSources.js'
+import { openInlineStart, supportsInlineStart } from './inlineStart.js'
+import { registerPreviewWarmup } from './previewWarmup.js'
 
 export function getPlaybackPolicy() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
@@ -60,6 +62,8 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let retireTimer = 0
   let disposed = false
   let selectedSource = null
+  let segmented = null
+  let nativeOnly = false
   let preferSite = false
   let usingAlternate = false
   let confirmSiteSource = null
@@ -69,6 +73,10 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let lastReady = 0
   let lastBuffered = 0
   let lastPlayhead = 0
+  const previewWarmup = mayAutoplay ? registerPreviewWarmup(video, frame, quickVideoSource(src), () => {
+    // The warm slot can decode a first frame and later give up that buffer.
+    if (!wanted && !video.getAttribute('src')) set(initial)
+  }) : null
 
   function set(patch) {
     if (disposed || !Object.keys(patch).some(key => state[key] !== patch[key])) return
@@ -96,6 +104,36 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     clearWait()
     set({ status: 'loading', hasFrame: false })
     play(player.manual, true)
+  }
+
+  function releaseSegments() {
+    segmented?.destroy()
+    segmented = null
+  }
+
+  function fallbackFromSegments(playRejected = false) {
+    if (disposed || !segmented || video.getAttribute('src') !== segmented.url) return false
+    nativeOnly = true
+    preferSite = true
+    if (active !== player || document.hidden || !inView()) {
+      detach()
+    } else if (wanted && !userPaused && (!video.paused || (playRejected && !sourcePlayed))) {
+      switchSource(selectedSource)
+    } else {
+      // Native controls can seek while paused. Restore that timestamp on the
+      // ordinary file without turning the visitor's pause into a new play.
+      if (!restoring && Number.isFinite(video.currentTime)) resumeAt = video.currentTime
+      restoring = resumeAt > 0
+      userPaused = true
+      pause()
+      releaseSegments()
+      usingAlternate = false
+      sourcePlayed = false
+      video.preload = 'metadata'
+      video.src = selectedSource
+      set({ status: 'paused', hasFrame: false, paused: true })
+    }
+    return true
   }
 
   function trySiteRoute(cause) {
@@ -190,6 +228,9 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     return rect.bottom > 0 && rect.top < window.innerHeight
   }
   function canKeep() {
+    // A blob-backed video reports an idle networkState even when our fetch
+    // still has an entire tail in flight. Only keep completed segment buffers.
+    if (segmented && !segmented.complete) return false
     if (video.readyState < 2 || !video.buffered.length) return false
     if (video.networkState !== 2) return true
     // Some browsers leave networkState at LOADING just after the last byte.
@@ -200,7 +241,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   function detach() {
     forget(player)
     window.clearTimeout(retireTimer)
-    if (!attached()) return
+    if (!attached()) { releaseSegments(); return }
     if (video.readyState >= 1 && !restoring && Number.isFinite(video.currentTime)) {
       resumeAt = video.ended ? 0 : video.currentTime
     }
@@ -208,6 +249,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     wanted = false
     intent++
     clearWait()
+    releaseSegments()
     video.pause()
     video.removeAttribute('src')
     video.load() // Explicit cancellation of this one network request.
@@ -239,16 +281,30 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     userPaused = false
     wanted = true
     video.preload = 'auto'
+    const preparedSource = previewWarmup?.take()
+    if (preparedSource) {
+      selectedSource = preparedSource
+      usingAlternate = false
+      preferSite = true
+      sourcePlayed = false
+    }
     // Assigning src already schedules resource selection. Keep a healthy
     // resource attached through pauses and let the browser buffer/retry it.
     if (!attached() || replace) {
       selectedSource ??= initialInlineSource(src)
-      const useSite = preferSite || performance.now() < retryAlternateAfter
-      const route = useSite ? selectedSource : preferredVideoRoute(selectedSource)
-      usingAlternate = route !== selectedSource
-      if (usingAlternate) video.crossOrigin = 'anonymous'
+      releaseSegments()
+      if (!nativeOnly && !resumeAt) segmented = openInlineStart(video, selectedSource, fallbackFromSegments)
+      if (segmented) {
+        preferSite = true
+        usingAlternate = false
+      } else {
+        const useSite = preferSite || performance.now() < retryAlternateAfter
+        const route = useSite ? selectedSource : preferredVideoRoute(selectedSource)
+        usingAlternate = route !== selectedSource
+        if (usingAlternate) video.crossOrigin = 'anonymous'
+        video.src = route
+      }
       sourcePlayed = false
-      video.src = route
     }
     else if (video.error) video.load()
     set({ paused: false })
@@ -257,9 +313,11 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     promise?.catch(error => {
       if (disposed || generation !== intent || error.name === 'AbortError') return
       const blocked = error.name === 'NotAllowedError'
+      if (!blocked && fallbackFromSegments(true)) return
       if (!blocked && trySiteRoute(error.name)) return
       wanted = false
       userPaused = true
+      if (blocked && segmented && !segmented.complete) detach()
       clearWait()
       set({ status: blocked ? 'paused' : 'error', paused: true, hasFrame: blocked && state.hasFrame })
     })
@@ -331,6 +389,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     error() {
       if (!attached() || !video.error) return
       if (video.error.code === 1) { userPaused = true; pause(); return }
+      if (fallbackFromSegments()) return
       if (trySiteRoute()) return
       wanted = false
       userPaused = true
@@ -345,7 +404,10 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     const inPlaybackArea = entry.isIntersecting && entry.intersectionRatio >= 0.2
     if (inPlaybackArea === visible) return
     visible = inPlaybackArea
-    if (visible) scheduleAutoplay()
+    if (visible) {
+      if (!supportsInlineStart(quickVideoSource(src))) void probeVideoRoute(src)
+      scheduleAutoplay()
+    }
     else pause()
   }, { threshold: [0, 0.2] })
   observer?.observe(frame)
@@ -369,6 +431,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       window.clearTimeout(stallTimer)
       window.clearTimeout(routeTimer)
       observer?.disconnect()
+      previewWarmup?.destroy()
       document.removeEventListener('visibilitychange', onVisibility)
       for (const [event, listener] of Object.entries(events)) video.removeEventListener(event, listener)
       detach()

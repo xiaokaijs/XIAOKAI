@@ -36,13 +36,13 @@ pnpm dev
 - `零点回声：黑匣协议`：Three.js 三章流程精选片段
 - `涌现：第一粒光`：已正式提交 TapTap GameJam 的叙事解谜原型，保留完整约 1 分 45 秒演示与音轨，展示前期玩法，点击后才加载和播放
 
-正文与首屏在桌面默认使用 `public/media/stream` 的轻量视频，小屏、触屏及受限连接使用 `public/media/mobile`。想细看材质节点或场景细节时，可点击作品说明旁的“打开高清版”访问 `public/media/films`。
+首次播放使用 `public/media/quick`。当浏览器实际从本站下完一段视频、且近期下载速度足够时，后续作品可使用 `public/media/stream`（桌面）或 `public/media/mobile`（触屏）。持续缓冲的常规预览会切回更小的文件并恢复进度。想细看材质节点或场景细节时，可点击作品说明旁的“打开高清版”访问 `public/media/films`。
 
 桌面停留在循环预览上时才开始取视频。手机、减少动态和节流模式先展示海报，点击后播放。技术拆解和 GameJam 始终按需播放并保留音轨。切换标签页或滚出作品会暂停播放。
 
 所有版本保留既定剪辑范围，使用兼容手机的 H.264 / yuv420p / faststart；自动循环预览静音，点击播放的技术拆解与 GameJam 保留音轨。BG3 项目说明区分 AI 辅助、个人验证与原作资产；Unity 项目说明第三方角色与动作资产来源，不将其标为个人建模作品。
 
-更新作品时，先用 `pnpm media:build` 更新对应的高清片源，再用 `pnpm media:stream` 生成桌面内嵌预览。这两个命令均可附加片名，例如 `pnpm media:stream pcg-demo`。`pnpm test:media` 检查资源、起播和离屏暂停行为。
+更新作品时，先用 `pnpm media:build` 更新对应的高清片源，再用 `pnpm media:stream` 和 `pnpm media:quick` 生成内嵌预览。这些命令均可附加片名，例如 `pnpm media:quick pcg-demo`。`pnpm test:media` 检查资源、起播和离屏暂停行为。
 
 ## 2026-11-04 视频清晰度更新
 

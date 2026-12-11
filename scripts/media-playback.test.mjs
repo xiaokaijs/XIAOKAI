@@ -43,9 +43,9 @@ function harness(t) {
     delete globalThis.window; delete globalThis.document; delete globalThis.IntersectionObserver
   })
   return {
-    watch(automatic) {
+    watch(automatic, src = '/example.mp4') {
       const film = new Film()
-      const controller = manageVideo(film, film, '/example.mp4', automatic, state => { film.state = state })
+      const controller = manageVideo(film, film, src, automatic, state => { film.state = state })
       players.push(controller)
       film.show = (visible) => {
         film.visible = visible
@@ -76,6 +76,24 @@ test('scroll-through starts no download; returning to a buffered preview resumes
   assert.equal(film.state.status, 'paused'); assert.equal(film.state.hasFrame, true)
   film.show(true); env.advance(250)
   assert.equal(film.plays, 2); assert.equal(film.loads, 0); assert.equal(film.currentTime, 3.2)
+})
+
+test('a sustained stall on a previously fast route retries the lighter file once at the same playhead', t => {
+  const env = harness(t)
+  window.location = { origin: 'https://example.org' }
+  window.performance = {
+    now: () => 4000,
+    getEntriesByType: () => [{ name: 'https://example.org/media/quick/proof.mp4',
+      encodedBodySize: 300000, transferSize: 300300, duration: 600, responseEnd: 3500 }],
+  }
+  const film = env.watch(false, '/folio/media/stream/project.mp4')
+  film.tap(); film.decode(false); film.currentTime = 6.25
+  assert.equal(film.src, '/folio/media/stream/project.mp4')
+  film.readyState = 2; film.fire('waiting'); env.advance(3100)
+  assert.equal(film.src, '/folio/media/quick/project.mp4')
+  film.readyState = 1; film.fire('loadedmetadata'); assert.equal(film.currentTime, 6.25)
+  film.decode(false); film.readyState = 2; film.fire('waiting'); env.advance(3100)
+  assert.equal(film.plays, 2)
 })
 
 test('manual film stays dormant until tapped, keeps priority, and restores native play/pause', t => {

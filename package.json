@@ -9,7 +9,8 @@
     "preview": "vite preview --host 127.0.0.1",
     "test:media": "node --test scripts/video-sources.test.mjs scripts/media-playback.test.mjs",
     "media:build": "node scripts/build-video-quality.mjs",
-    "media:stream": "node scripts/build-stream-previews.mjs"
+    "media:stream": "node scripts/build-stream-previews.mjs",
+    "media:quick": "node scripts/build-quick-previews.mjs"
   },
   "dependencies": {
     "gsap": "^3.15.0",

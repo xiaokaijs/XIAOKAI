@@ -79,8 +79,7 @@
   pointer-events: none;
 }
 
-.media-status.is-error { pointer-events: auto; }
-.media-status a { text-decoration: underline; }
+.media-status a { pointer-events: auto; text-decoration: underline; }
 .media-original-link {
   display: inline-flex;
   align-items: center;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { initialInlineSource, noteSlowMediaTransfer, quickVideoSource } from './videoSources.js'
 
 export function getPlaybackPolicy() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
@@ -52,9 +53,11 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let restoring = false
   let startTimer = 0
   let slowTimer = 0
+  let downshiftTimer = 0
   let stallTimer = 0
   let retireTimer = 0
   let disposed = false
+  let selectedSource = null
 
   function set(patch) {
     if (disposed || !Object.keys(patch).some(key => state[key] !== patch[key])) return
@@ -64,8 +67,10 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
 
   function clearWait() {
     window.clearTimeout(slowTimer)
+    window.clearTimeout(downshiftTimer)
     window.clearTimeout(stallTimer)
     slowTimer = 0
+    downshiftTimer = 0
     stallTimer = 0
     set({ slow: false })
   }
@@ -75,7 +80,20 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     set({ status: 'loading' })
     if (!slowTimer) slowTimer = window.setTimeout(() => {
       if (wanted && !video.paused && active === player) set({ slow: true })
-    }, 4500)
+    }, 2600)
+    const source = video.getAttribute('src')
+    if (source && quickVideoSource(source) !== source && !downshiftTimer) {
+      downshiftTimer = window.setTimeout(() => {
+        if (!wanted || active !== player || video.paused || video.readyState >= 3 || document.hidden) return
+        const fromUser = player.manual
+        const position = restoring ? resumeAt : video.currentTime
+        selectedSource = quickVideoSource(source)
+        noteSlowMediaTransfer()
+        detach()
+        if (position > 0 && Number.isFinite(position)) resumeAt = position
+        play(fromUser)
+      }, 3000)
+    }
     if (!stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
   }
 
@@ -145,7 +163,10 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     video.preload = 'auto'
     // Assigning src already schedules resource selection. Keep a healthy
     // resource attached through pauses and let the browser buffer/retry it.
-    if (!attached()) video.src = src
+    if (!attached()) {
+      selectedSource ??= initialInlineSource(src)
+      video.src = selectedSource
+    }
     else if (video.error) video.load()
     set({ paused: false })
     const promise = video.play() // Stay inside the originating tap on iOS.
@@ -243,6 +264,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       window.clearTimeout(startTimer)
       window.clearTimeout(retireTimer)
       window.clearTimeout(slowTimer)
+      window.clearTimeout(downshiftTimer)
       window.clearTimeout(stallTimer)
       observer?.disconnect()
       document.removeEventListener('visibilitychange', onVisibility)

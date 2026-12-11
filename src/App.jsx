@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUpRight,
@@ -17,7 +17,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import Grainient from './Grainient.jsx'
-import { getPlaybackPolicy, useManagedVideo } from './mediaPlayback.js'
+import { getPlaybackPolicy, manageVideo, useManagedVideo } from './mediaPlayback.js'
 import { videoSource } from './videoSources.js'
 import './media.css'
 
@@ -753,6 +753,10 @@ function initializePortfolioMotion(root, gsap, ScrollTrigger) {
 }
 
 function usePortfolioMotion(scopeRef) {
+  useLayoutEffect(() => {
+    const hash = window.location.hash.slice(1)
+    if (hash && hash !== 'top') document.getElementById(hash)?.scrollIntoView({ behavior: 'instant' })
+  }, [])
   useEffect(() => {
     const root = scopeRef.current
     if (!root) return undefined
@@ -764,7 +768,13 @@ function usePortfolioMotion(scopeRef) {
     let cleanup
     // Render the readable page first. Animation libraries are an enhancement,
     // so a failed/slow animation chunk must not leave an opaque opening screen.
-    const timer = window.setTimeout(async () => {
+    const hero = root.querySelector('.hero-video')
+    let started = false
+    let timer
+    const startMotion = async () => {
+      if (started || disposed) return
+      started = true
+      window.clearTimeout(timer)
       try {
         const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
           import('gsap'), import('gsap/ScrollTrigger'),
@@ -776,10 +786,19 @@ function usePortfolioMotion(scopeRef) {
         root.classList.remove('motion-ready')
         root.classList.add('motion-failed')
       }
-    }, 0)
+    }
+    if ((location.hash && location.hash !== '#top') || hero?.readyState >= 2) {
+      timer = window.setTimeout(startMotion, 0)
+    } else {
+      hero?.addEventListener('loadeddata', startMotion, { once: true })
+      window.addEventListener('scroll', startMotion, { once: true, passive: true })
+      timer = window.setTimeout(startMotion, 4500)
+    }
     return () => {
       disposed = true
       window.clearTimeout(timer)
+      hero?.removeEventListener('loadeddata', startMotion)
+      window.removeEventListener('scroll', startMotion)
       cleanup?.()
       root.classList.remove('motion-failed')
     }
@@ -787,36 +806,77 @@ function usePortfolioMotion(scopeRef) {
 }
 
 function HeroVideo() {
-  const [policy] = useState(getPlaybackPolicy)
-  const playback = useManagedVideo({
-    src: videoSource(assetPath('/media/films/portfolio-hero-web.mp4'), policy),
-    autoplay: true,
-  })
-  const { videoRef, status, paused, toggle, hasFrame } = playback
+  const host = useRef(null)
+  const controller = useRef(null)
+  const [playback, setPlayback] = useState({ status: 'idle', paused: true, slow: false })
+  const { status, paused } = playback
+  useLayoutEffect(() => {
+    const video = window.portfolioIntroVideo || document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.loop = true
+    video.className = 'hero-video'
+    video.setAttribute('aria-hidden', 'true')
+    if (!video.hasAttribute('src')) video.preload = 'none'
+    window.portfolioIntroVideo = video
+    host.current.appendChild(video)
+
+    // The original edit opens with a near-black slate. Skip it on first entry
+    // only if this frame is already buffered. Subsequent loops use the full edit.
+    const firstArtwork = 3.45
+    let cued = false
+    const reveal = () => {
+      if (video.readyState < 2 || video.seeking || video.classList.contains('is-ready')) return
+      if (video.currentTime >= firstArtwork - 0.09) {
+        video.classList.add('is-ready')
+        cued = true
+      } else if (!cued && video.buffered.length && video.buffered.start(0) <= video.currentTime && video.buffered.end(0) > firstArtwork + 0.15) {
+        cued = true
+        video.currentTime = firstArtwork
+      }
+    }
+    const clear = () => { video.classList.remove('is-ready') }
+    const mediaEvents = ['loadeddata', 'playing', 'progress', 'timeupdate', 'seeked']
+    for (const event of mediaEvents) video.addEventListener(event, reveal)
+    video.addEventListener('emptied', clear)
+    reveal()
+
+    // React development StrictMode remounts effects immediately. Attach the
+    // owner after that check so its cleanup cannot cancel the primed request.
+    let mounted = true
+    queueMicrotask(() => {
+      if (!mounted) return
+      const src = assetPath('/media/quick/portfolio-hero-web.mp4')
+      controller.current = manageVideo(video, host.current.parentElement, src, !getPlaybackPolicy().manual, setPlayback)
+    })
+    return () => {
+      mounted = false
+      for (const event of mediaEvents) video.removeEventListener(event, reveal)
+      video.removeEventListener('emptied', clear)
+      controller.current?.destroy()
+      controller.current = null
+    }
+  }, [])
 
   return (
     <>
       <img className="hero-poster" src={assetPath('/media/posters/portfolio-hero.jpg')} alt="" width="1280" height="720" fetchPriority="high" decoding="async" />
-      <video
-        ref={(video) => { videoRef.current = video; playback.frameRef.current = video }}
-        className={`hero-video ${hasFrame ? 'is-ready' : ''}`}
-        muted
-        loop
-        playsInline
-        preload="none"
-        aria-hidden="true"
-      />
+      <div ref={host} />
       <button
         className="hero-video-toggle"
         type="button"
-        onClick={toggle}
+        onClick={() => controller.current?.toggle()}
         aria-label={paused ? '播放背景视频' : '暂停背景视频'}
         title={paused ? '播放背景视频' : '暂停背景视频'}
       >
         {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
       </button>
-      {status === 'error' && <span className="hero-media-status" role="status">背景视频暂时无法加载，可点播放重试；下滑即可查看作品</span>}
-      {status === 'loading' && playback.slow && <span className="hero-media-status" role="status">视频加载较慢，可继续下滑查看作品</span>}
+      {(status === 'error' || (status === 'loading' && playback.slow)) && (
+        <span className="hero-media-status" role="status">
+          {status === 'error' ? '视频加载失败，可点播放重试。' : '视频加载较慢。'}
+          <a href="https://space.bilibili.com/319496344" target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>看 B 站作品 ↗</a>
+        </span>
+      )}
     </>
   )
 }
@@ -950,8 +1010,12 @@ function InlineMedia({ media, primary = false }) {
           </video>
           <img className={`media-poster ${hasFrame ? 'is-hidden' : ''}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
           {showStart && <button className="media-start" type="button" onClick={toggle} aria-label={`播放${media.title}`}><Play size={22} fill="currentColor" /><span>{status === 'error' ? '重新加载视频' : '点击播放'}</span></button>}
-          {status === 'loading' && slow && <span className="media-status" role="status">视频加载较慢，正在缓冲…</span>}
-          {status === 'error' && <span className="media-status is-error" role="status">暂时无法加载，可重试或<a href={highSource} target="_blank" rel="noreferrer" onClick={pause}>直接打开高清版</a></span>}
+          {((status === 'loading' && slow) || status === 'error') && (
+            <span className="media-status" role="status">
+              {status === 'error' ? '暂时无法播放，可点重试。' : '正在缓冲。'}{' '}
+              <a href="https://space.bilibili.com/319496344" target="_blank" rel="noreferrer" onClick={pause}>看 B 站作品 ↗</a>
+            </span>
+          )}
           </>
         )}
         {isLoop && !showStart && (

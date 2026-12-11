@@ -1,4 +1,4 @@
-// Build the independently playable opening of each long, muxed quick preview.
+// Split long H.264 previews at existing keyframes, retaining AAC when present.
 // Usage: node scripts/build-inline-starts.mjs (ffprobe on PATH).
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL('../', import.meta.url))
-export const startClips = ['stylized-breakdown-web', 'taptap-first-light']
+export const startClips = ['stylized-breakdown-web', 'taptap-first-light', 'portfolio-hero-web']
 const media = join(root, 'public', 'media')
 
 export function* mp4Boxes(buffer) {
@@ -53,12 +53,15 @@ async function makeStart(file, stage) {
   const audio = info.streams.find(track => track.codec_type === 'audio')
   const indices = boxes.slice(0, first).filter(box => box.type === 'sidx').map(box => readIndex(data, box))
   const videoIndex = indices.find(index => index.id === Number(video?.id))
-  if (first < 0 || !videoIndex || !indices.some(index => index.id === Number(audio?.id)) ||
-      video.codec_name !== 'h264' || audio.codec_name !== 'aac' || audio.profile !== 'LC') throw Error(`Unsupported quick encode: ${file}`)
+  if (first < 0 || !videoIndex || video.codec_name !== 'h264' ||
+      (audio && (audio.codec_name !== 'aac' || audio.profile !== 'LC' || !indices.some(index => index.id === Number(audio.id))))) {
+    throw Error(`Unsupported quick encode: ${file}`)
+  }
   const moov = boxes.find(box => box.type === 'moov')
   const avc = moov && data.indexOf('avcC', moov.pos)
   if (!moov || avc < moov.pos || avc + 8 > moov.end || data[avc + 4] !== 1) throw Error('Missing AVC configuration')
-  const mime = `video/mp4; codecs="avc1.${data.subarray(avc + 5, avc + 8).toString('hex')},mp4a.40.2"`
+  const videoCodec = 'avc1.' + data.subarray(avc + 5, avc + 8).toString('hex')
+  const mime = `video/mp4; codecs="${videoCodec}${audio ? ',mp4a.40.2' : ''}"`
 
   let ticks = 0, fragments = 0, bytes = 0
   while (ticks < videoIndex.scale * 8) {

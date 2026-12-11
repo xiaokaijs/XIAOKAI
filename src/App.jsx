@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import Grainient from './Grainient.jsx'
 import { getPlaybackPolicy, manageVideo, useManagedVideo } from './mediaPlayback.js'
+import { matchProjectPreview, usePrimedProjectVideo } from './usePrimedProjectVideo.js'
 import './media.css'
 
 const assetPath = (path) => {
@@ -758,12 +759,33 @@ function usePortfolioMotion(scopeRef) {
     // Render the readable page first. Animation libraries are an enhancement,
     // so a failed/slow animation chunk must not leave an opaque opening screen.
     const hero = root.querySelector('.hero-video')
+    const heroSection = hero?.closest('.hero')
+    const mediaEvents = ['progress', 'playing', 'timeupdate', 'canplaythrough']
     let started = false
     let timer
+    function removeStartupListeners() {
+      for (const event of mediaEvents) hero?.removeEventListener(event, checkBuffer)
+      hero?.removeEventListener('error', startMotion)
+      window.removeEventListener('scroll', onScroll)
+      window.clearTimeout(timer)
+    }
+    function checkBuffer() {
+      const ranges = hero.buffered
+      const time = hero.currentTime
+      for (let i = 0; i < ranges.length; i++) {
+        if (ranges.start(i) <= time + 0.1 && ranges.end(i) >= time + 5) {
+          startMotion()
+          return
+        }
+      }
+    }
+    function onScroll() {
+      if (heroSection.getBoundingClientRect().bottom <= 0) startMotion()
+    }
     const startMotion = async () => {
       if (started || disposed) return
       started = true
-      window.clearTimeout(timer)
+      removeStartupListeners()
       try {
         const [{ default: gsap }, { ScrollTrigger }] = await Promise.all([
           import('gsap'), import('gsap/ScrollTrigger'),
@@ -776,18 +798,20 @@ function usePortfolioMotion(scopeRef) {
         root.classList.add('motion-failed')
       }
     }
-    if ((location.hash && location.hash !== '#top') || hero?.readyState >= 2) {
+    if ((location.hash && location.hash !== '#top') || !heroSection) {
       timer = window.setTimeout(startMotion, 0)
     } else {
-      hero?.addEventListener('loadeddata', startMotion, { once: true })
-      window.addEventListener('scroll', startMotion, { once: true, passive: true })
-      timer = window.setTimeout(startMotion, 4500)
+      // Let the reel buffer several seconds before animation scripts share
+      // its connection. Scrolling past the hero releases the delay immediately.
+      for (const event of mediaEvents) hero.addEventListener(event, checkBuffer)
+      hero.addEventListener('error', startMotion, { once: true })
+      window.addEventListener('scroll', onScroll, { passive: true })
+      timer = window.setTimeout(startMotion, 6500)
+      checkBuffer()
     }
     return () => {
       disposed = true
-      window.clearTimeout(timer)
-      hero?.removeEventListener('loadeddata', startMotion)
-      window.removeEventListener('scroll', startMotion)
+      removeStartupListeners()
       cleanup?.()
       root.classList.remove('motion-failed')
     }
@@ -957,9 +981,25 @@ function SectionHeading({ index, label, title, description, inverse = false }) {
   )
 }
 
-function InlineMedia({ media, primary = false }) {
+function InlineMedia({ media, anchor, primary = false }) {
+  const [preview] = useState(() => matchProjectPreview(anchor, media))
+  return preview
+    ? <PrimedInlineMedia media={media} primary={primary} preview={preview} />
+    : <ManagedInlineMedia media={media} primary={primary} />
+}
+
+function ManagedInlineMedia({ media, primary }) {
+  const playback = useManagedVideo({ src: media.src, autoplay: media.playback === 'loop' })
+  return <InlineMediaFigure media={media} primary={primary} playback={playback} />
+}
+
+function PrimedInlineMedia({ media, primary, preview }) {
+  const playback = usePrimedProjectVideo(preview, media.src, media.title)
+  return <InlineMediaFigure media={media} primary={primary} playback={playback} />
+}
+
+function InlineMediaFigure({ media, primary, playback }) {
   const isLoop = media.playback === 'loop'
-  const playback = useManagedVideo({ src: media.src, autoplay: isLoop })
   const { frameRef, videoRef, status, paused, slow, toggle, pause, hasFrame } = playback
   const highSource = media.src
   const showStart = !hasFrame && paused && status !== 'loading'
@@ -974,7 +1014,7 @@ function InlineMedia({ media, primary = false }) {
           <img src={media.src} srcSet={`${assetPath('/media/dagger-render-small.webp')} 800w, ${media.src} 1600w`} sizes="(max-width: 800px) 92vw, 820px" alt={media.title} width="1600" height="900" loading="lazy" decoding="async" fetchPriority="low" />
         ) : (
           <>
-          <video
+          {playback.markerRef ? <template ref={playback.markerRef} /> : <video
             ref={videoRef}
             controls={!isLoop && hasFrame}
             muted={isLoop}
@@ -984,7 +1024,7 @@ function InlineMedia({ media, primary = false }) {
             aria-label={`${media.title} 视频`}
           >
             当前浏览器不支持视频播放。
-          </video>
+          </video>}
           <img className={`media-poster ${hasFrame ? 'is-hidden' : ''}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
           {showStart && <button className="media-start" type="button" onClick={toggle} aria-label={`播放${media.title}`}><Play size={22} fill="currentColor" /><span>{status === 'error' ? '重新加载视频' : '点击播放'}</span></button>}
           {((status === 'loading' && slow) || status === 'error') && (
@@ -1060,7 +1100,7 @@ function ProjectEntry({ project }) {
           </div>
         </header>
 
-        <InlineMedia media={project.media} />
+        <InlineMedia media={project.media} anchor={project.slug} />
 
         <div className={`project-tags size-${project.media?.size ?? 'standard'}`} aria-label={`${project.title} 技术标签`} data-reveal>
           {project.tags.map((tag) => (
@@ -1185,7 +1225,7 @@ function App() {
               description="先看最终效果，再回到项目背景、职责与实现过程。"
             />
 
-            <InlineMedia media={{ ...profileFilm, type: 'video' }} primary />
+            <InlineMedia media={{ ...profileFilm, type: 'video' }} anchor="profile" primary />
 
             <div className="profile-copy" data-reveal>
               <p className="profile-lead">

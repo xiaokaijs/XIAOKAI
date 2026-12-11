@@ -47,6 +47,17 @@ function coordinate(win, doc) {
     return doc.hidden || preferences.matches || connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '')
   }
 
+  function readingLinkedWork(height) {
+    const fragment = win.location.hash?.slice(1)
+    const target = fragment && doc.getElementById(fragment)
+    if (!target || !target.matches('article.project-entry, #profile')) return null
+    const { top } = target.getBoundingClientRect()
+    // Anchor navigation aligns a project's heading below the fixed header.
+    // At that position, reserve the connection for the linked film. Once
+    // the visitor scrolls on, normal look-ahead resumes.
+    return top > -80 && top < height / 3 ? target : null
+  }
+
   function choose() {
     timer = 0
     if (unavailable()) { release(); return }
@@ -57,22 +68,31 @@ function coordinate(win, doc) {
       if (foregroundNeedsNetwork(video)) { release(); return }
     }
     const height = win.innerHeight
+    const reading = readingLinkedWork(height)
     let closest = null
     let minDistance = Math.min(900, height)
     for (const card of near) {
-      if (card !== prepared && (card.retryAt > win.performance.now() || card.video.getAttribute('src'))) continue
+      if (reading && !reading.contains(card.frame)) continue
       const { top, bottom } = card.frame.getBoundingClientRect()
       const distance = Math.max(top - height, -bottom)
-      // Playback owns cards from 20% visibility. The small strip just below
-      // that threshold often opens while the preceding film is leaving view.
       const visible = Math.max(0, Math.min(bottom, height) - Math.max(top, 0))
-      if (card !== prepared && visible >= 0.2 * (bottom - top)) continue
+      if (bottom > top && visible >= 0.2 * (bottom - top)) {
+        // The visible player is about to claim the network after its scroll
+        // dwell. Starting the following work here creates an extra request.
+        if (card.awaitingAutoplay()) {
+          if (card !== prepared) release()
+          return
+        }
+        continue
+      }
+      if (card !== prepared && (card.retryAt > win.performance.now() || card.video.getAttribute('src'))) continue
       if (scrollingDown ? bottom < height / 2 : top > height / 2) continue
       if (bottom > top && distance <= minDistance) { closest = card; minDistance = distance }
     }
     if (closest === prepared) return
     release()
     if (!closest) return
+    closest.beforePrepare?.()
     prepared = closest
     closest.video.preload = 'metadata'
     closest.video.src = closest.src
@@ -123,8 +143,11 @@ function coordinate(win, doc) {
   connection?.addEventListener?.('change', onPolicyChange)
 
   return {
-    watch(video, frame, src, onRelease) {
-      const card = { video, frame, src, onRelease, retryAt: 0 }
+    prioritize(video) {
+      if (prepared?.video !== video) release()
+    },
+    watch(video, frame, src, callbacks) {
+      const card = { video, frame, src, ...callbacks, retryAt: 0 }
       cards.set(frame, card)
       observer.observe(frame)
       return {
@@ -157,9 +180,13 @@ function coordinate(win, doc) {
   }
 }
 
+export function prioritizePlayingVideo(video) {
+  coordinators.get(video.ownerDocument)?.prioritize(video)
+}
+
 // Register normal loop cards with their same-site quick URL. The hero is
 // primed separately. take() explicitly transfers the slot before native play.
-export function registerPreviewWarmup(video, frame, src, onRelease) {
+export function registerPreviewWarmup(video, frame, src, callbacks = {}) {
   const doc = video.ownerDocument
   const win = doc?.defaultView
   if (!win?.IntersectionObserver || !win.matchMedia || !video.loop || !video.muted || win.matchMedia(manualQuery).matches ||
@@ -168,5 +195,5 @@ export function registerPreviewWarmup(video, frame, src, onRelease) {
   if (url.origin !== win.location.origin || !/\/media\/quick\/(?!portfolio-hero-web\.mp4$)[\w-]+\.mp4$/.test(url.pathname)) return null
   let coordinator = coordinators.get(doc)
   if (!coordinator) { coordinator = coordinate(win, doc); coordinators.set(doc, coordinator) }
-  return coordinator.watch(video, frame, src, onRelease)
+  return coordinator.watch(video, frame, src, { awaitingAutoplay: () => video.paused, ...callbacks })
 }

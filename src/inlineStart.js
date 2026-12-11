@@ -5,6 +5,7 @@ function waitForUpdate(target, event, signal, start) {
     function cleanup() {
       target.removeEventListener(event, done)
       target.removeEventListener('error', stop)
+      target.removeEventListener('abort', stop)
       signal.removeEventListener('abort', stop)
     }
     function done() { cleanup(); resolve() }
@@ -12,17 +13,17 @@ function waitForUpdate(target, event, signal, start) {
     if (signal.aborted) return stop()
     target.addEventListener(event, done)
     target.addEventListener('error', stop)
+    target.addEventListener('abort', stop)
     signal.addEventListener('abort', stop)
     try { start?.() } catch (error) { cleanup(); reject(error) }
   })
 }
 
-// On slow transfers a 64 KiB batch represents several seconds of video.
-// Feed incoming bytes promptly near the playhead. Coalesce reads when ahead.
-async function appendStream(response, skip, expected, append, needsData, touch) {
+// Send incoming bytes promptly near the playhead. Coalesce reads when ahead.
+async function appendStream(response, skip, expected, append, needsData, touch, wholeOpening = false) {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Streaming response unavailable')
-  const batch = new Uint8Array(32 * 1024)
+  const batch = new Uint8Array(wholeOpening ? expected : 32 * 1024)
   let used = 0
   let received = 0
   try {
@@ -42,7 +43,7 @@ async function appendStream(response, skip, expected, append, needsData, touch) 
         offset += count
         if (used === batch.length) { await append(batch); used = 0 }
       }
-      if (used >= 4096 && needsData()) {
+      if (!wholeOpening && used >= 4096 && needsData()) {
         await append(batch.subarray(0, used))
         used = 0
       }
@@ -66,7 +67,7 @@ function inlineStartInfo(siteSource) {
   if (!(bytes > 0 && size > bytes && duration > 0) || !parts?.length || !Media.isTypeSupported(mime)) return null
   address.searchParams.set('clip', revision)
   address.pathname = address.pathname.replace('/media/quick/', '/media/start/')
-  return { address, sizes: [bytes, ...parts], duration, mime }
+  return { address, sizes: [bytes, ...parts], duration, mime, hero: name === 'portfolio-hero-web.mp4' }
 }
 
 export function supportsInlineStart(siteSource) {
@@ -79,7 +80,7 @@ export function openInlineStart(video, siteSource, onFallback) {
   const info = inlineStartInfo(siteSource)
   if (!info) return null
   const browser = window
-  const { address, sizes, duration, mime } = info
+  const { address, sizes, duration, mime, hero } = info
 
   let source, url
   try { source = new browser.MediaSource(); url = browser.URL.createObjectURL(source) } catch { return null }
@@ -121,6 +122,14 @@ export function openInlineStart(video, siteSource, onFallback) {
   function fetchPart(index, retry = false) {
     const part = new URL(address)
     if (index) part.pathname = part.pathname.replace(/\.mp4$/, `/${index}.m4s`)
+    // The HTML starts this one small request before React arrives. Transfer
+    // ownership of the same promise and controller to the active player.
+    if (!index && !retry && hero && browser.portfolioHeroOpening?.url === part.href) {
+      const request = browser.portfolioHeroOpening
+      request.claim()
+      requests.add(request)
+      return request
+    }
     const controller = new AbortController()
     const response = browser.fetch(part, {
       signal: controller.signal, mode: 'same-origin', priority: index ? 'auto' : 'high',
@@ -153,12 +162,16 @@ export function openInlineStart(video, siteSource, onFallback) {
         const declared = Number(response.headers.get('Content-Length'))
         if (declared && declared !== sizes[index]) throw new Error('Unexpected video part length')
         const append = async part => {
-          try { await waitForUpdate(buffer, 'updateend', signal, () => buffer.appendBuffer(part)) }
+          // A missing decoder update must also end on the per-request deadline.
+          // Its parser position is unknown, so the native player takes over.
+          try { await waitForUpdate(buffer, 'updateend', request.controller.signal, () => buffer.appendBuffer(part)) }
           catch (error) { permanent = true; throw error }
           committed += part.byteLength
           onProgress(committed)
         }
-        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() })
+        // Present the ambient reel after it has a full opening to play while
+        // the next file loads. Interactive films still expose their first frame immediately.
+        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() }, hero && !index)
         return
       } catch (error) {
         request.controller.abort()

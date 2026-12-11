@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { preferredVideoRoute, probeVideoRoute, quickVideoSource } from './videoSources.js'
 import { openInlineStart, supportsInlineStart } from './inlineStart.js'
-import { registerPreviewWarmup } from './previewWarmup.js'
+import { prioritizePlayingVideo, registerPreviewWarmup } from './previewWarmup.js'
 
 export function getPlaybackPolicy() {
   const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
@@ -16,6 +16,7 @@ export function getPlaybackPolicy() {
 // callbacks for entering and leaving the viewport can arrive in either order.
 let active = null
 let warm = null
+const parkedLoads = new Set()
 let retryAlternateAfter = 0
 const routeCooldown = 120000
 
@@ -24,9 +25,19 @@ function forget(player) {
   if (warm === player) warm = null
 }
 
+// A just-hidden player gets a short grace period for a quick reversal. End
+// that grace as soon as another film needs the connection, including when
+// the HTML-primed hero has never claimed the foreground slot.
+function releaseParkedLoads(except) {
+  for (const previous of parkedLoads) {
+    if (previous !== except && !previous.canKeep()) previous.detach()
+  }
+}
+
 function claim(player, manual) {
+  if (active !== player && active?.manual && active.wantsPlayback() && active.inView() && !manual) return false
+  releaseParkedLoads(player)
   if (active !== player) {
-    if (active?.manual && active.wantsPlayback() && active.inView() && !manual) return false
     if (warm === player) warm = null
     if (active) {
       const previous = active
@@ -49,7 +60,7 @@ const initial = { status: 'idle', paused: true, slow: false, hasFrame: false }
 // Native events cover both our buttons and the browser's own play/seek controls.
 export function manageVideo(video, frame, src, mayAutoplay, update) {
   let state = initial
-  let visible = false
+  let visible = null
   let wanted = false
   let userPaused = false
   let intent = 0
@@ -72,9 +83,13 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
   let lastReady = 0
   let lastBuffered = 0
   let lastPlayhead = 0
-  const previewWarmup = mayAutoplay ? registerPreviewWarmup(video, frame, quickVideoSource(src), () => {
-    // The warm slot can decode a first frame and later give up that buffer.
-    if (!wanted && !video.getAttribute('src')) set(initial)
+  const previewWarmup = mayAutoplay ? registerPreviewWarmup(video, frame, quickVideoSource(src), {
+    onRelease() {
+      // The warm slot can decode a first frame and later give up that buffer.
+      if (!wanted && !video.getAttribute('src')) set(initial)
+    },
+    beforePrepare: () => releaseParkedLoads(player),
+    awaitingAutoplay: () => !wanted && !userPaused,
   }) : null
 
   function set(patch) {
@@ -114,7 +129,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     preferSite = true
     if (active !== player || document.hidden || !inView()) {
       detach()
-    } else if (wanted && !userPaused && (!video.paused || (playRejected && !sourcePlayed))) {
+    } else if (wanted && !userPaused && (!video.paused || video.error || (playRejected && !sourcePlayed))) {
       switchSource(selectedSource)
     } else {
       // Native controls can seek while paused. Restore that timestamp on the
@@ -199,16 +214,17 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       if (wanted && !video.paused && active === player) set({ slow: true })
     }, 2600)
     watchRoute()
-    if (!stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
+    // A visitor who pressed play can still be receiving usable data during
+    // a long gap. Keep the native play request so it resumes with the network.
+    if (!player.manual && !stallTimer) stallTimer = window.setTimeout(expireWait, 20000)
   }
 
   function expireWait() {
-    if (!wanted || video.paused || active !== player || video.readyState >= 3) return
+    if (!wanted || player.manual || video.paused || active !== player || video.readyState >= 3) return
     userPaused = true
     if (state.hasFrame) pause()
     else detach()
-    // Let the visitor resume explicitly after a prolonged stall. Network data
-    // that becomes playable earlier resumes through the native playing event.
+    // A stalled automatic preview can subsequently be started explicitly.
   }
 
   const attached = () => Boolean(video.getAttribute('src'))
@@ -227,9 +243,14 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       video.buffered.start(0) < 0.2 && video.buffered.end(0) >= video.duration - 0.2
   }
 
+  function clearRetirement() {
+    window.clearTimeout(retireTimer)
+    parkedLoads.delete(player)
+  }
+
   function detach() {
     forget(player)
-    window.clearTimeout(retireTimer)
+    clearRetirement()
     if (!attached()) { releaseSegments(); return }
     if (video.readyState >= 1 && !restoring && Number.isFinite(video.currentTime)) {
       resumeAt = video.ended ? 0 : video.currentTime
@@ -256,16 +277,21 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (state.status !== 'error') set({ status: 'paused', paused: true })
     // Preserve a completed/idle buffer indefinitely for the most recent video.
     // Give a near-complete range time to settle, then cancel abandoned traffic.
-    window.clearTimeout(retireTimer)
-    if (!visible || document.hidden) retireTimer = window.setTimeout(() => {
-      if (!wanted && !canKeep()) detach()
-    }, 850)
+    clearRetirement()
+    if (!visible || document.hidden) {
+      parkedLoads.add(player)
+      retireTimer = window.setTimeout(() => {
+        parkedLoads.delete(player)
+        if (!wanted && !canKeep()) detach()
+      }, 850)
+    }
   }
 
   function play(manual, replace = false) {
     window.clearTimeout(startTimer)
     if (document.hidden || !claim(player, manual)) return
-    window.clearTimeout(retireTimer)
+    prioritizePlayingVideo(video)
+    clearRetirement()
     const generation = ++intent
     userPaused = false
     wanted = true
@@ -353,7 +379,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       if (!wanted && (document.hidden || !claim(player, true))) { pause(); return }
       wanted = true
       userPaused = false
-      window.clearTimeout(retireTimer)
+      clearRetirement()
       set({ paused: false })
       wait()
     },
@@ -399,6 +425,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (inPlaybackArea === visible) return
     visible = inPlaybackArea
     if (visible) {
+      clearRetirement()
       const preview = quickVideoSource(src)
       if (!supportsInlineStart(preview)) void probeVideoRoute(preview)
       scheduleAutoplay()

@@ -14,15 +14,101 @@
       // HeroVideo adopts this element, including its existing byte ranges.
       (() => {
         const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
-        const manual = matchMedia('(max-width: 800px), (pointer: coarse), (prefers-reduced-motion: reduce)').matches ||
-          connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '')
-        if (manual || document.hidden || (location.hash && location.hash !== '#top')) return
+        const preferences = matchMedia('(max-width: 800px), (pointer: coarse), (prefers-reduced-motion: reduce)')
+        const manual = () => preferences.matches || connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '')
+        if (manual() || document.hidden) return
+        const hash = location.hash
+        if (hash && hash !== '#top') {
+          // These direct destinations have automatic, muted previews.
+          const files = {
+            '#profile': 'mmd03-middle-loop', '#bg3-reconstruction': 'bg3-ai-reconstruction',
+            '#unity-genshin-rendering': 'unity-genshin-furina', '#pcg-forest': 'pcg-demo',
+            '#escape': 'escape-pc-demo', '#vr-extension': 'vr-extension-demo',
+            '#unity-ar-pet': 'unity-ar-pet', '#zero-echo': 'zero-echo-highlights',
+          }
+          if (!Object.hasOwn(files, hash)) return
+          const directory = new URL(document.head.dataset.heroVideo, document.baseURI)
+          const url = new URL(files[hash] + '.mp4', directory)
+          if (url.origin !== location.origin) return
+          const video = document.createElement('video')
+          video.muted = video.defaultMuted = video.playsInline = video.loop = true
+          const listeners = new AbortController()
+          const options = { signal: listeners.signal, passive: true }
+          let claimed = false
+          const expiry = setTimeout(release, 25000)
+          function finish() {
+            clearTimeout(expiry)
+            listeners.abort()
+            if (window.portfolioProjectPreview === preview) delete window.portfolioProjectPreview
+          }
+          function release() {
+            if (listeners.signal.aborted) return
+            finish()
+            video.removeAttribute('src')
+            video.load()
+          }
+          function check() { if (location.hash !== hash || document.hidden || manual()) release() }
+          function scrollAway(event) {
+            if (event.type === 'keydown' && !['Home', 'End', 'PageUp', 'PageDown', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)) return
+            if (!claimed) { release(); return }
+            requestAnimationFrame(() => {
+              const rect = video.getBoundingClientRect()
+              if (rect.bottom <= 0 || rect.top >= innerHeight) release()
+            })
+          }
+          const preview = {
+            hash, url: url.href, release,
+            take() {
+              check()
+              if (listeners.signal.aborted || claimed) return null
+              claimed = true
+              return video
+            },
+          }
+          window.portfolioProjectPreview = preview
+          window.addEventListener('hashchange', check, options)
+          window.addEventListener('pagehide', release, options)
+          for (const event of ['wheel', 'touchmove', 'keydown']) window.addEventListener(event, scrollAway, options)
+          document.addEventListener('visibilitychange', check, options)
+          preferences.addEventListener?.('change', check, options)
+          connection?.addEventListener?.('change', check, options)
+          video.addEventListener('error', release, options)
+          video.addEventListener('play', finish, options)
+          video.preload = 'auto'
+          video.src = url.pathname
+          return
+        }
         const video = document.createElement('video')
         video.muted = true
         video.playsInline = true
-        video.preload = 'auto'
-        video.src = document.head.dataset.heroVideo
         window.portfolioIntroVideo = video
+        const openingMime = '%VITE_HERO_OPENING_MIME%'
+        if (window.MediaSource?.isTypeSupported(openingMime) && window.fetch && window.URL?.createObjectURL) {
+          const url = new URL(document.head.dataset.heroVideo, document.baseURI)
+          url.pathname = url.pathname.replace('/media/quick/', '/media/start/')
+          url.searchParams.set('clip', '%VITE_HERO_OPENING_REVISION%')
+          const controller = new AbortController()
+          const response = fetch(url, { signal: controller.signal, priority: 'high', mode: 'same-origin' })
+          response.catch(() => {})
+          // Drop an unclaimed opening if the visitor leaves before the app mounts.
+          const listeners = new AbortController()
+          const options = { signal: listeners.signal }
+          const primer = { url: url.href, controller, response, claim: () => {
+            listeners.abort()
+            window.portfolioHeroOpening = null
+          } }
+          window.portfolioHeroOpening = primer
+          function release() { primer.claim(); controller.abort() }
+          function check() { if (document.hidden || manual() || (location.hash && location.hash !== '#top')) release() }
+          window.addEventListener('pagehide', release, options)
+          window.addEventListener('hashchange', check, options)
+          document.addEventListener('visibilitychange', check, options)
+          preferences.addEventListener?.('change', check, options)
+          connection?.addEventListener?.('change', check, options)
+        } else {
+          video.preload = 'auto'
+          video.src = document.head.dataset.heroVideo
+        }
       })()
     </script>
     <title>施凯峰 XIAOKAI | 游戏开发 · 技术美术 · UE5 / Unity</title>

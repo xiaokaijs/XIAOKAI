@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { registerPreviewWarmup } from '../src/previewWarmup.js'
+import { prioritizePlayingVideo, registerPreviewWarmup } from '../src/previewWarmup.js'
 
 function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
   let clock = 0, next = 0, observer
@@ -34,7 +34,7 @@ function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
       videos.push(video)
       const src = `/XIAOKAI/media/quick/${name}.mp4`
       let released = 0
-      const registration = registerPreviewWarmup(video, frame, src, () => released++)
+      const registration = registerPreviewWarmup(video, frame, src, { onRelease: () => released++ })
       return { video, src, frame, registration, get released() { return released },
         near: (on = true) => observer?.([{ target: frame, isIntersecting: on }]) }
     },
@@ -90,6 +90,30 @@ test('foreground buffering cancels the speculative load and a later playable ran
   assert.equal(next.video.src, null); assert.equal(next.video.loads, 1); assert.equal(next.released, 1)
   site.tick(4000); current.video.readyState = 4; site.emit('playing', current.video); site.tick(); assert.equal(next.video.src, next.src)
   next.registration.destroy()
+})
+
+test('a visible autoplay destination gets its connection before the next offscreen request', () => {
+  const site = page(), target = site.film('escape-pc-demo', 350), next = site.film('vr-extension-demo', 920)
+  next.near(); site.tick(); assert.equal(next.video.src, next.src)
+  target.near(); site.tick(); assert.equal(next.video.src, null)
+  // Manual and automatic play both cancel an unrelated prepared request
+  // synchronously, before the browser sends a play or waiting event.
+  target.near(false); site.tick(4000); next.near(); site.tick()
+  assert.equal(next.video.src, next.src)
+  prioritizePlayingVideo(target.video)
+  assert.equal(next.video.src, null)
+  target.registration.destroy(); next.registration.destroy()
+})
+
+test('a linked project heading reserves the warm slot for its own preview', () => {
+  const site = page(), previous = site.film('pcg-demo', 850), linked = site.film('escape-pc-demo', 1230)
+  site.doc.defaultView.location.hash = '#escape'
+  site.doc.getElementById = id => id === 'escape' && {
+    matches: () => true, getBoundingClientRect: () => ({ top: 64 }), contains: frame => frame === linked.frame,
+  }
+  previous.near(); linked.near(); site.tick()
+  assert.equal(previous.video.src, null); assert.equal(linked.video.src, linked.src)
+  previous.registration.destroy(); linked.registration.destroy()
 })
 
 test('fast scroll, manual movies, hero, phone and data-saving sessions do not prepare files', () => {

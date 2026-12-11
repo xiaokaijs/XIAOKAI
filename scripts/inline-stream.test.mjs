@@ -11,7 +11,7 @@ const metadata = inlineStartData[asset]
 const files = [asset, ...metadata.parts.map((_, i) => `${name}/${i + 1}.m4s`)]
 const segments = files.map(path => readFileSync(new URL(path, mediaRoot)))
 
-function player(t, reply) {
+function player(t, reply, holdAppend) {
   const result = Promise.withResolvers()
   const requests = [], chunks = [], revoked = []
   let source, fallbacks = 0
@@ -21,7 +21,7 @@ function player(t, reply) {
       const buffer = new EventTarget()
       buffer.appendBuffer = bytes => {
         chunks.push(Buffer.from(bytes))
-        queueMicrotask(() => buffer.dispatchEvent(new Event('updateend')))
+        if (!holdAppend?.()) queueMicrotask(() => buffer.dispatchEvent(new Event('updateend')))
       }
       return buffer
     }
@@ -97,5 +97,19 @@ test('navigation cancels both in-flight transfers without starting a fallback pl
   await new Promise(setImmediate)
   assert.ok(film.requests.every(request => request.signal.aborted))
   assert.equal(film.fallbacks, 0)
+  assert.deepEqual(film.revoked, ['blob:film'])
+})
+
+test('a stalled SourceBuffer update is released by the segment deadline', { timeout: 1500 }, async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const held = Promise.withResolvers()
+  const film = player(t, undefined, () => { held.resolve(); return true })
+  await held.promise
+  now = 5501
+  t.mock.timers.tick(now)
+  await new Promise(setImmediate)
+  assert.equal(film.fallbacks, 1)
   assert.deepEqual(film.revoked, ['blob:film'])
 })

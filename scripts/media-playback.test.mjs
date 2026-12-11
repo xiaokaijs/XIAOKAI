@@ -126,12 +126,49 @@ test('abandoned network request releases its source and restores the playhead af
   assert.equal(a.currentTime, 2.25)
 })
 
+test('a primed offscreen element yields in-flight bytes on the next play, even before its first autoplay', t => {
+  const env = harness(t), primed = env.watch(true), next = env.watch(false)
+  primed.src = '/primed.mp4'
+  primed.decode(false)
+  primed.show(false)
+  env.advance(80)
+  next.show(true); next.tap()
+  assert.equal(primed.src, '')
+  assert.equal(primed.loads, 1)
+  assert.equal(next.plays, 1)
+})
+
+test('returning before another player asks for bandwidth keeps the current range', t => {
+  const env = harness(t), film = env.watch(true)
+  film.show(true); env.advance(250); film.decode(false); film.currentTime = 2
+  film.show(false); env.advance(200); film.show(true); env.advance(1000)
+  assert.equal(film.loads, 0)
+  assert.equal(film.currentTime, 2)
+  assert.equal(film.paused, false)
+})
+
 test('prolonged stalls exit to a manual play button without repeated autoplay requests', t => {
   const env = harness(t), film = env.watch(true)
   film.show(true); env.advance(5000); assert.equal(film.state.slow, true)
   env.advance(30000); assert.equal(film.paused, true); assert.equal(film.state.hasFrame, false)
   film.show(false); film.show(true); env.advance(30000); assert.equal(film.plays, 1)
   film.tap(); film.decode(); assert.equal(film.state.status, 'playing')
+})
+
+test('a visitor-selected film can resume after a long network stall without a second click', t => {
+  const env = harness(t), film = env.watch(false)
+  film.show(true); film.tap(); film.decode(false)
+  film.currentTime = 14.1; film.readyState = 2; film.fire('waiting')
+  for (let i = 0; i < 6; i++) {
+    env.advance(5000)
+    film.fire('progress')
+  }
+  assert.equal(film.paused, false)
+  assert.equal(film.state.slow, true)
+  film.decode(false)
+  assert.equal(film.state.status, 'playing')
+  assert.equal(film.plays, 1)
+  assert.equal(film.currentTime, 14.1)
 })
 
 test('autoplay policy rejection offers a manual retry on the same source', async t => {
@@ -189,6 +226,21 @@ for (const paused of [false, true]) {
     assert.deepEqual(revoked, ['blob:opening'])
   })
 }
+
+test('a decoder error that pauses the element recovers natively at the playhead through a long rebuffer', t => {
+  const { env, film } = segmentFilm(t)
+  film.decode(false); film.currentTime = 23.4
+  film.paused = true; film.error = { code: 3 }; film.fire('error')
+  assert.equal(film.src, tapSrc)
+  film.readyState = 1; film.fire('loadedmetadata'); film.fire('seeked'); film.fire('waiting')
+  env.advance(30000)
+  assert.equal(film.paused, false)
+  assert.equal(film.currentTime, 23.4)
+  assert.equal(film.volume, 0.68); assert.equal(film.muted, false)
+  film.decode(false)
+  assert.equal(film.state.status, 'playing')
+  assert.equal(film.plays, 2)
+})
 
 test('leaving an in-flight opening releases both requests even when the blob video reports an idle network', async t => {
   const { env, film, requests, revoked } = segmentFilm(t)

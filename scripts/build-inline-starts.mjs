@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
 const root = fileURLToPath(new URL('../', import.meta.url))
-export const startClips = ['stylized-breakdown-web', 'taptap-first-light', 'portfolio-hero-web']
+export const startClips = ['stylized-breakdown-web', 'taptap-first-light', 'portfolio-hero-web', 'escape-pc-demo']
 const media = join(root, 'public', 'media')
 
 export function* mp4Boxes(buffer) {
@@ -63,8 +63,9 @@ async function makeStart(file, stage) {
   const videoCodec = 'avc1.' + data.subarray(avc + 5, avc + 8).toString('hex')
   const mime = `video/mp4; codecs="${videoCodec}${audio ? ',mp4a.40.2' : ''}"`
 
+  const openingSeconds = file === 'escape-pc-demo.mp4' ? 2 : 8
   let ticks = 0, fragments = 0, bytes = 0
-  while (ticks < videoIndex.scale * 8) {
+  while (ticks < videoIndex.scale * openingSeconds) {
     const moof = boxes[first + fragments * 2], mdat = boxes[first + fragments * 2 + 1]
     if (moof?.type !== 'moof' || mdat?.type !== 'mdat' ||
         indices.some(index => index.sizes[fragments] !== mdat.end - moof.pos)) throw Error('Invalid fragment boundary')

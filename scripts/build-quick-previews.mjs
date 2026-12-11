@@ -69,7 +69,7 @@ async function encode(name) {
   const original = await probe(source)
   const audio = original.streams.some(s => s.codec_type === 'audio')
   const isHero = name === 'portfolio-hero-web'
-  const frontIndex = audio || isHero
+  const frontIndex = audio || startClips.includes(name)
   const gop = audio ? fps : fps * 2
   const resized = `fps=${fps},scale=${width}:-2:flags=lanczos,setsar=1`
   // Rotate the complete loop on a frame boundary. The first decoded frame

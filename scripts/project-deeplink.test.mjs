@@ -2,10 +2,16 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Script } from 'node:vm'
 import test from 'node:test'
+import { reusableOpeningWarmup } from '../src/inlineStart.js'
+import { inlineStartData } from '../src/inlineStartData.js'
 
 const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
-const boot = new Script(html.match(/<script>([\s\S]*?portfolioProjectPreview[\s\S]*?)<\/script>/)[1])
+const escapeFile = 'escape-pc-demo.mp4'
+const escapeInfo = inlineStartData[escapeFile]
+const boot = new Script(html.match(/<script>([\s\S]*?portfolioProjectPreview[\s\S]*?)<\/script>/)[1]
+  .replaceAll('%VITE_ESCAPE_OPENING_MIME%', escapeInfo.mime)
+  .replaceAll('%VITE_ESCAPE_OPENING_REVISION%', escapeInfo.revision))
 const site = 'https://example.test/XIAOKAI/'
 
 function start(hash, settings = {}) {
@@ -16,6 +22,7 @@ function start(hash, settings = {}) {
   const connection = Object.assign(new EventTarget(), { effectiveType: '4g', ...settings.connection })
   const made = [], timers = new Set()
   const location = new URL(hash, site)
+  Object.assign(window, { location }, settings.browser)
   document.createElement = tag => {
     assert.equal(tag, 'video')
     const video = Object.assign(new EventTarget(), { src: '', loads: 0,
@@ -53,6 +60,27 @@ test('parse-time destinations match the actual card anchors and quick media file
   assert.deepEqual(new Set([...mapping.matchAll(/'(#[\w-]+)':/g)].map(match => match[1])), expected)
   assert.match(app, /anchor=\{project\.slug\}/)
   assert.match(app, /anchor="profile"/)
+})
+
+test('a desktop Escape deep link and subsequent card warmup share the opening, while mobile and save-data links request no video', async t => {
+  const opening = readFileSync(new URL('../public/media/start/' + escapeFile, import.meta.url))
+  const requests = []
+  const browser = { AbortSignal, URL: { createObjectURL() {} }, MediaSource: { isTypeSupported: mime => mime === escapeInfo.mime },
+    fetch(url) { requests.push(url.href); return Promise.resolve(new Response(opening)) } }
+  for (const settings of [{ manual: true }, { connection: { saveData: true } }, { connection: { effectiveType: '3g' } }]) {
+    const view = start('#escape', { ...settings, browser })
+    assert.equal(view.made.length, 0)
+    assert.equal(requests.length, 0)
+  }
+  const view = start('#escape', { browser })
+  assert.equal(view.made.length, 0)
+  assert.deepEqual(requests, [new URL(`media/start/${escapeFile}?clip=${escapeInfo.revision}`, site).href])
+  globalThis.window = view.window
+  t.after(() => { delete globalThis.window })
+  const warm = reusableOpeningWarmup(new URL('media/quick/' + escapeFile, site).href)
+  warm(); warm()
+  await new Promise(setImmediate)
+  assert.equal(requests.length, 1)
 })
 
 test('desktop home keeps its original primer; manual, hidden, unrelated and foreign routes stay idle', () => {

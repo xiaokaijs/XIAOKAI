@@ -6,11 +6,11 @@ const manualQuery = '(max-width: 800px), (pointer: coarse), (prefers-reduced-mot
 const scrollSettleMs = 160
 const warmDwellMs = 260
 
-function foregroundNeedsNetwork(video) {
+function foregroundNeedsNetwork(video, horizon = 8) {
   if (video.paused || video.ended || video.error) return false
   if (video.seeking || video.readyState < 3) return true
   const time = video.currentTime
-  const target = Number.isFinite(video.duration) ? Math.min(time + 8, video.duration) : time + 8
+  const target = Number.isFinite(video.duration) ? Math.min(time + horizon, video.duration) : time + horizon
   for (let i = 0; i < video.buffered.length; i++) {
     if (video.buffered.start(i) <= time + 0.05 && video.buffered.end(i) >= target - 0.1) return false
   }
@@ -64,9 +64,11 @@ function coordinate(win, doc) {
     if (!near.size && !prepared) return
     const remaining = scrollWait()
     if (remaining) { timer = win.setTimeout(choose, remaining); return }
-    for (const video of doc.querySelectorAll('video[src]')) {
-      if (foregroundNeedsNetwork(video)) { release(); return }
-    }
+    const videos = [...doc.querySelectorAll('video[src]')]
+    if (videos.some(video => foregroundNeedsNetwork(video))) { release(); return }
+    // Some browsers download the whole MP4 even for preload="metadata". Reserve
+    // those speculative requests for fast links with a fully buffered foreground.
+    const allowFullFile = connection?.downlink >= 4 && !videos.some(video => foregroundNeedsNetwork(video, Infinity))
     const height = win.innerHeight
     const reading = readingLinkedWork(height)
     let closest = null
@@ -86,6 +88,7 @@ function coordinate(win, doc) {
         continue
       }
       if (card !== prepared && (card.retryAt > win.performance.now() || card.video.getAttribute('src'))) continue
+      if (!card.warmOpening && !allowFullFile) continue
       if (scrollingDown ? bottom < height / 2 : top > height / 2) continue
       if (bottom > top && distance <= minDistance) { closest = card; minDistance = distance }
     }
@@ -94,8 +97,11 @@ function coordinate(win, doc) {
     if (!closest) return
     closest.beforePrepare?.()
     prepared = closest
-    closest.video.preload = 'metadata'
-    closest.video.src = closest.src
+    if (closest.warmOpening) closest.warmOpening()
+    else {
+      closest.video.preload = 'metadata'
+      closest.video.src = closest.src
+    }
   }
 
   function schedule() {
@@ -154,7 +160,7 @@ function coordinate(win, doc) {
         // The playback observer also consults this clock. Otherwise a loop
         // visible for 180ms while scrolling starts, then immediately unloads.
         autoplayWait() { return unavailable() ? Infinity : scrollWait() },
-        prepared() { return prepared === card && video.getAttribute('src') === src },
+        prepared() { return prepared === card && (Boolean(card.warmOpening) || video.getAttribute('src') === src) },
         take() {
           if (prepared !== card) return null
           prepared = null

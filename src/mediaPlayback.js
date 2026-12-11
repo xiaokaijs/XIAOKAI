@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { preferredVideoRoute, probeVideoRoute, quickVideoSource } from './videoSources.js'
-import { openInlineStart, supportsInlineStart } from './inlineStart.js'
+import { openInlineStart, reusableOpeningWarmup, supportsInlineStart } from './inlineStart.js'
 import { prioritizePlayingVideo, registerPreviewWarmup } from './previewWarmup.js'
 
 export function getPlaybackPolicy() {
@@ -89,6 +89,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       if (!wanted && !video.getAttribute('src')) set(initial)
     },
     beforePrepare: () => releaseParkedLoads(player),
+    warmOpening: reusableOpeningWarmup(quickVideoSource(src)),
     awaitingAutoplay: () => !wanted && !userPaused,
   }) : null
 
@@ -308,7 +309,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (!attached() || replace) {
       selectedSource ??= quickVideoSource(src)
       releaseSegments()
-      if (!nativeOnly && !resumeAt) segmented = openInlineStart(video, selectedSource, fallbackFromSegments)
+      if (!nativeOnly) segmented = openInlineStart(video, selectedSource, fallbackFromSegments, resumeAt)
       if (segmented) {
         preferSite = true
         usingAlternate = false

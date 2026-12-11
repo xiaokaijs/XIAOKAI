@@ -30,6 +30,15 @@
           const directory = new URL(document.head.dataset.heroVideo, document.baseURI)
           const url = new URL(files[hash] + '.mp4', directory)
           if (url.origin !== location.origin) return
+          if (hash === '#escape' && window.fetch && window.AbortSignal?.timeout && window.URL?.createObjectURL &&
+              window.MediaSource?.isTypeSupported('%VITE_ESCAPE_OPENING_MIME%')) {
+            url.pathname = url.pathname.replace('/media/quick/', '/media/start/')
+            url.searchParams.set('clip', '%VITE_ESCAPE_OPENING_REVISION%')
+            const response = window.fetch(url, { mode: 'same-origin', priority: 'high', signal: window.AbortSignal.timeout(15000) })
+            response.catch(() => {})
+            window.portfolioLoopOpening = { url: url.href, response }
+            return
+          }
           const video = document.createElement('video')
           video.muted = video.defaultMuted = video.playsInline = video.loop = true
           const listeners = new AbortController()

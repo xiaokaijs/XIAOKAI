@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { manageVideo } from '../src/mediaPlayback.js'
 import { probeVideoRoute } from '../src/videoSources.js'
@@ -208,6 +209,48 @@ function segmentFilm(t) {
   assert.equal(requests[1].options.headers?.Range, undefined)
   return { env, film, requests, revoked }
 }
+
+test('Escape on a manual device waits for the tap and resumes the same timestamp after a visit to PCG', async t => {
+  const env = harness(t)
+  const opening = readFileSync(new URL('../public/media/start/escape-pc-demo.mp4', import.meta.url))
+  const requests = []
+  window.location = new URL('https://xiaokaijs.github.io/XIAOKAI/')
+  window.AbortSignal = AbortSignal
+  window.MediaSource = class extends EventTarget { static isTypeSupported() { return true } }
+  let attachments = 0
+  window.URL = { createObjectURL: () => `blob:escape-${++attachments}`, revokeObjectURL() {} }
+  window.fetch = (url, { signal }) => {
+    requests.push(url.pathname)
+    if (url.pathname.endsWith('.mp4')) return Promise.resolve(new Response(opening))
+    return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }))
+  }
+  const escapeSrc = '/XIAOKAI/media/quick/escape-pc-demo.mp4'
+  const escape = env.watch(false, escapeSrc)
+  const pcg = env.watch(false, '/XIAOKAI/media/quick/pcg-demo.mp4')
+  escape.show(true); env.advance(30000)
+  assert.equal(escape.src, ''); assert.deepEqual(requests, [])
+  escape.tap(); await new Promise(setImmediate)
+  assert.equal(escape.src, 'blob:escape-1')
+  escape.decode(false); escape.currentTime = 6.25
+  escape.show(false); pcg.show(true); pcg.tap()
+  assert.equal(escape.src, '')
+
+  pcg.show(false); escape.show(true); escape.tap()
+  escape.readyState = 1
+  escape.buffered = { length: 1, start: () => 0, end: () => 2 }
+  escape.fire('loadedmetadata')
+  assert.equal(escape.currentTime, 6.25)
+  escape.fire('seeking')
+  assert.equal(escape.src, 'blob:escape-2')
+  assert.equal(requests.filter(path => path.endsWith('/escape-pc-demo.mp4')).length, 1)
+
+  escape.buffered.end = () => 8; escape.fire('seeked'); escape.fire('playing')
+  assert.equal(escape.state.status, 'playing')
+  escape.currentTime = 23; escape.fire('seeking')
+  assert.equal(escape.src, escapeSrc)
+  escape.fire('loadedmetadata')
+  assert.equal(escape.currentTime, 23)
+})
 
 for (const paused of [false, true]) {
   test(`seeking beyond the opening switches to native playback at the destination (paused: ${paused})`, t => {

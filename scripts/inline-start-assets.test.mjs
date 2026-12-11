@@ -23,15 +23,17 @@ for (const clip of startClips) {
     assert.equal(revision, createHash('sha256').update(full).update(start).digest('hex').slice(0, 16))
     assert.equal(full.toString('ascii', bytes + 4, bytes + 8), 'moof')
     assert.equal(boxes.at(-1).type, 'mdat')
-    const hasAudio = clip !== 'portfolio-hero-web'
+    const hasAudio = ['stylized-breakdown-web', 'taptap-first-light'].includes(clip)
     assert.equal(indices.length, hasAudio ? 2 : 1)
     for (const { pos, end } of indices) {
       assert.equal(start.readUInt16BE(pos + 38), fragments)
       assert.equal(end + Number(start.readBigUInt64BE(pos + 28)), moof.pos)
       let duration = 0
       for (let i = 0; i < fragments; i++) duration += start.readUInt32BE(pos + 44 + i * 12)
-      assert.ok(duration / start.readUInt32BE(pos + 16) >= 7.95 && duration / start.readUInt32BE(pos + 16) <= 10.05)
+      const target = clip === 'escape-pc-demo' ? 2 : 8
+      assert.ok(duration / start.readUInt32BE(pos + 16) >= target - 0.05 && duration / start.readUInt32BE(pos + 16) <= target + 2.05)
     }
+    if (clip === 'escape-pc-demo') assert.ok(bytes < 64 * 1024, 'keep the reusable preview opening small')
     const avc = full.indexOf('avcC')
     assert.equal(mime, `video/mp4; codecs="avc1.${full.subarray(avc + 5, avc + 8).toString('hex')}${hasAudio ? ',mp4a.40.2' : ''}"`)
     assert.equal(digest(start.subarray(0, indices[0].pos)), digest(full.subarray(0, indices[0].pos)))

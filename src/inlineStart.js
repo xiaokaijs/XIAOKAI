@@ -67,18 +67,45 @@ function inlineStartInfo(siteSource) {
   if (!(bytes > 0 && size > bytes && duration > 0) || !parts?.length || !Media.isTypeSupported(mime)) return null
   address.searchParams.set('clip', revision)
   address.pathname = address.pathname.replace('/media/quick/', '/media/start/')
-  return { address, sizes: [bytes, ...parts], duration, mime, hero: name === 'portfolio-hero-web.mp4' }
+  return { address, sizes: [bytes, ...parts], duration, mime, hero: name === 'portfolio-hero-web.mp4',
+    reusableOpening: name === 'escape-pc-demo.mp4' && bytes <= 65536 && size <= 600 * 1024 && Boolean(browser.AbortSignal?.timeout) }
 }
 
 export function supportsInlineStart(siteSource) {
   return Boolean(inlineStartInfo(siteSource))
 }
 
+// The link primer, the adjacent card and the player share one small download.
+function openingEntry(info) {
+  const key = info.address.href
+  let entry = window.portfolioLoopOpening
+  if (entry?.url !== key) {
+    const response = window.fetch(info.address, { mode: 'same-origin', priority: 'high', signal: window.AbortSignal.timeout(15000) })
+    entry = { url: key, response }
+    window.portfolioLoopOpening = entry
+  }
+  entry.bytes ??= entry.response.then(async response => {
+    if (response.status !== 200) throw new Error('Preview opening unavailable')
+    const bytes = await response.arrayBuffer()
+    if (bytes.byteLength !== info.sizes[0]) throw new Error('Incomplete preview opening')
+    return bytes
+  }).catch(error => {
+    if (window.portfolioLoopOpening === entry) window.portfolioLoopOpening = null
+    throw error
+  })
+  return entry
+}
+
+export function reusableOpeningWarmup(siteSource) {
+  const info = inlineStartInfo(siteSource)
+  return info?.reusableOpening ? () => { openingEntry(info).bytes.catch(() => {}) } : null
+}
+
 // A synchronous attachment keeps play() in the visitor's original gesture. The
 // owner switches src in onFallback while the old playhead is still available.
-export function openInlineStart(video, siteSource, onFallback) {
+export function openInlineStart(video, siteSource, onFallback, resumeAt = 0) {
   const info = inlineStartInfo(siteSource)
-  if (!info) return null
+  if (!info || (resumeAt > 0 && !info.reusableOpening)) return null
   const browser = window
   const { address, sizes, duration, mime, hero } = info
 
@@ -86,6 +113,10 @@ export function openInlineStart(video, siteSource, onFallback) {
   try { source = new browser.MediaSource(); url = browser.URL.createObjectURL(source) } catch { return null }
   const controller = new AbortController()
   const { signal } = controller
+  // Only the short Escape loop keeps completed compressed parts across visits.
+  // Mid-download parts are still released as soon as another work needs bandwidth.
+  const replayParts = info.reusableOpening ? (openingEntry(info).parts ??= new Map()) : null
+  let restoringTime = resumeAt
   let complete = false
   const requests = new Set()
   let openingTimer = 0
@@ -111,6 +142,9 @@ export function openInlineStart(video, siteSource, onFallback) {
   function onSeek() {
     const time = video.currentTime
     if (time <= 0.05) return
+    const returning = restoringTime > 0 && Math.abs(time - restoringTime) < 0.12
+    restoringTime = 0
+    if (returning) return
     const ranges = video.buffered
     for (let i = 0; i < ranges.length; i++) {
       if (ranges.start(i) - 0.08 <= time && time <= ranges.end(i) + 0.08) return
@@ -131,7 +165,10 @@ export function openInlineStart(video, siteSource, onFallback) {
       return request
     }
     const controller = new AbortController()
-    const response = browser.fetch(part, {
+    let response
+    if (!index && info.reusableOpening) response = openingEntry(info).bytes.then(bytes => new Response(bytes))
+    else if (replayParts?.has(index)) response = Promise.resolve(new Response(replayParts.get(index)))
+    else response = browser.fetch(part, {
       signal: controller.signal, mode: 'same-origin', priority: index ? 'auto' : 'high',
       cache: retry ? 'reload' : 'default',
     })
@@ -143,6 +180,7 @@ export function openInlineStart(video, siteSource, onFallback) {
 
   async function consumePart(index, request, buffer, onProgress) {
     let committed = 0
+    const capture = index && replayParts && !replayParts.has(index) ? new Uint8Array(sizes[index]) : null
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt) request = fetchPart(index, true)
       let idleTimer, lastActivity = performance.now(), permanent = false
@@ -152,9 +190,17 @@ export function openInlineStart(video, siteSource, onFallback) {
         if (left <= 0) request.controller.abort()
         else idleTimer = setTimeout(checkActivity, left)
       }
-      idleTimer = setTimeout(checkActivity, deadline)
+      // The shared opening has its own network deadline. The decoder's deadline
+      // starts once those bytes are available, including after a slow first visit.
+      const sharedOpening = index === 0 && info.reusableOpening
+      if (!sharedOpening) idleTimer = setTimeout(checkActivity, deadline)
       try {
         const response = await request.response
+        if (signal.aborted) throw new Error('Playback ended')
+        if (sharedOpening) {
+          lastActivity = performance.now()
+          idleTimer = setTimeout(checkActivity, deadline)
+        }
         if (response.status !== 200) {
           permanent = response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status)
           throw new Error(`Unavailable video part (${response.status})`)
@@ -166,12 +212,14 @@ export function openInlineStart(video, siteSource, onFallback) {
           // Its parser position is unknown, so the native player takes over.
           try { await waitForUpdate(buffer, 'updateend', request.controller.signal, () => buffer.appendBuffer(part)) }
           catch (error) { permanent = true; throw error }
+          capture?.set(part, committed)
           committed += part.byteLength
           onProgress(committed)
         }
         // Present the ambient reel after it has a full opening to play while
         // the next file loads. Interactive films still expose their first frame immediately.
-        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() }, hero && !index)
+        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() }, !index && (hero || sharedOpening))
+        if (capture) replayParts.set(index, capture)
         return
       } catch (error) {
         request.controller.abort()

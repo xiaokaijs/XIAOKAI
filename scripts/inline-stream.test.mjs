@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { openInlineStart } from '../src/inlineStart.js'
+import { openInlineStart, reusableOpeningWarmup } from '../src/inlineStart.js'
 import { inlineStartData } from '../src/inlineStartData.js'
 
-const name = 'stylized-breakdown-web'
-const asset = `${name}.mp4`
 const mediaRoot = new URL('../public/media/start/', import.meta.url)
-const metadata = inlineStartData[asset]
-const files = [asset, ...metadata.parts.map((_, i) => `${name}/${i + 1}.m4s`)]
-const segments = files.map(path => readFileSync(new URL(path, mediaRoot)))
+function readClip(name) {
+  const asset = `${name}.mp4`
+  const metadata = inlineStartData[asset]
+  const files = [asset, ...metadata.parts.map((_, i) => `${name}/${i + 1}.m4s`)]
+  return { asset, metadata, files, segments: files.map(path => readFileSync(new URL(path, mediaRoot))) }
+}
+const breakdown = readClip('stylized-breakdown-web')
+const escapeClip = readClip('escape-pc-demo')
+const { metadata, segments } = breakdown
 
-function player(t, reply, holdAppend) {
+function player(t, reply, holdAppend, { clip = breakdown, beforePlay } = {}) {
+  const { asset, files, segments } = clip
   const result = Promise.withResolvers()
   const requests = [], chunks = [], revoked = []
   let source, fallbacks = 0
@@ -28,9 +33,13 @@ function player(t, reply, holdAppend) {
     endOfStream() { result.resolve('ended') }
   }
   const video = Object.assign(new EventTarget(), { currentTime: 0, buffered: { length: 0 } })
-  Object.defineProperty(video, 'src', { set: () => queueMicrotask(() => source.dispatchEvent(new Event('sourceopen'))) })
+  Object.defineProperty(video, 'src', { set() {
+    const attached = source
+    queueMicrotask(() => attached.dispatchEvent(new Event('sourceopen')))
+  } })
   globalThis.window = {
     location: new URL('https://test.invalid/XIAOKAI/'),
+    AbortSignal,
     MediaSource: FakeMediaSource,
     URL: { createObjectURL(value) { source = value; return 'blob:film' }, revokeObjectURL(value) { revoked.push(value) } },
     async fetch(url, options) {
@@ -42,9 +51,11 @@ function player(t, reply, holdAppend) {
       return reply?.(index, attempt, options.signal, chunks) ?? new Response(segments[index])
     },
   }
-  const handle = openInlineStart(video, `/XIAOKAI/media/quick/${asset}`, () => { fallbacks++; result.resolve('fallback') })
+  const src = `/XIAOKAI/media/quick/${asset}`
+  beforePlay?.(src, video)
+  const handle = openInlineStart(video, src, () => { fallbacks++; result.resolve('fallback') })
   t.after(() => { handle.destroy(); delete globalThis.window })
-  return { handle, result: result.promise, requests, chunks, revoked, get fallbacks() { return fallbacks } }
+  return { handle, video, src, result: result.promise, requests, chunks, revoked, get fallbacks() { return fallbacks } }
 }
 
 function interrupted(index) {
@@ -80,6 +91,73 @@ test('a missing continuation falls back once and the incomplete stream is releas
   assert.equal(film.fallbacks, 1)
   assert.deepEqual(film.requests.map(request => request.index), [0, 1])
   assert.deepEqual(film.revoked, ['blob:film'])
+})
+
+test('Escape approaching, opening, leaving before a frame and returning share one request for the opening', { timeout: 2500 }, async t => {
+  const opening = Promise.withResolvers()
+  let abandonedFallbacks = 0
+  const film = player(t, index => index === 0 ? opening.promise : undefined, undefined, {
+    clip: escapeClip,
+    beforePlay(src, video) {
+      reusableOpeningWarmup(src)()
+      const abandoned = openInlineStart(video, src, () => abandonedFallbacks++)
+      abandoned.destroy()
+    },
+  })
+  const firstRequests = film.requests.filter(({ index }) => index === 0)
+  assert.equal(firstRequests.length, 1)
+  assert.equal(firstRequests[0].signal.aborted, false)
+  opening.resolve(new Response(escapeClip.segments[0]))
+  assert.equal(await film.result, 'ended')
+  assert.equal(abandonedFallbacks, 0)
+  assert.equal(film.requests.filter(({ index }) => index === 0).length, 1)
+  assert.deepEqual(Buffer.concat(film.chunks), Buffer.concat(escapeClip.segments))
+})
+
+test('Escape retries a truncated warmed opening and never appends those incomplete bytes', { timeout: 2500 }, async t => {
+  const short = escapeClip.segments[0].subarray(0, 59)
+  const film = player(t, (index, attempt) => index === 0 && attempt === 1 ? new Response(short) : undefined,
+    undefined, { clip: escapeClip, beforePlay: src => reusableOpeningWarmup(src)() })
+  assert.equal(await film.result, 'ended')
+  assert.equal(film.requests.filter(({ index }) => index === 0).length, 2)
+  assert.deepEqual(Buffer.concat(film.chunks), Buffer.concat(escapeClip.segments))
+})
+
+test('returning to Escape reuses completed segments and re-requests the interrupted segment', { timeout: 2500 }, async t => {
+  const pending = Promise.withResolvers()
+  const film = player(t, (index, attempt, signal) => {
+    if (index !== 2 || attempt !== 1) return
+    pending.resolve(signal)
+    return new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(new Error('left this card')), { once: true }))
+  }, undefined, { clip: escapeClip })
+  const abandoned = await pending.promise
+  await new Promise(setImmediate)
+  assert.deepEqual(Buffer.concat(film.chunks), Buffer.concat(escapeClip.segments.slice(0, 2)))
+  const split = film.chunks.length
+  film.handle.destroy()
+  assert.equal(abandoned.aborted, true)
+  const result = Promise.withResolvers()
+  const second = openInlineStart(film.video, film.src, () => result.resolve('fallback'), 6.25)
+  t.after(() => second.destroy())
+  assert.equal(await Promise.race([film.result, result.promise]), 'ended')
+  assert.deepEqual(film.requests.map(request => request.index), [0, 1, 2, 2, 3, 4])
+  assert.deepEqual(Buffer.concat(film.chunks.slice(split)), Buffer.concat(escapeClip.segments))
+})
+
+test('a slow but successful Escape opening can arrive after 5.6 seconds without starting another player', { timeout: 2500 }, async t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const opening = Promise.withResolvers()
+  const film = player(t, index => index === 0 ? opening.promise : undefined, undefined, { clip: escapeClip })
+  await new Promise(setImmediate)
+  now = 5600
+  t.mock.timers.tick(now)
+  opening.resolve(new Response(escapeClip.segments[0]))
+  assert.equal(await film.result, 'ended')
+  assert.equal(film.fallbacks, 0)
+  assert.equal(film.requests.filter(({ index }) => index === 0).length, 1)
+  assert.deepEqual(Buffer.concat(film.chunks), Buffer.concat(escapeClip.segments))
 })
 
 test('a second truncated response falls back after one retry', { timeout: 2000 }, async t => {

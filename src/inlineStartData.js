@@ -3,4 +3,5 @@ export const inlineStartData = {
   "stylized-breakdown-web.mp4": {"bytes":143368,"size":2137966,"duration":111.872,"mime":"video/mp4; codecs=\"avc1.64001e,mp4a.40.2\"","revision":"faa173ca4c18db61","parts":[146326,156622,154274,152141,144115,156789,153795,158404,153789,157607,157053,153281,150402]},
   "taptap-first-light.mp4": {"bytes":134500,"size":1982819,"duration":104.733333,"mime":"video/mp4; codecs=\"avc1.640016,mp4a.40.2\"","revision":"41f2eefb2d8b2d17","parts":[148906,154400,155245,153851,145024,160733,155131,153830,149501,159359,159300,142068,10971]},
   "portfolio-hero-web.mp4": {"bytes":126146,"size":1828582,"duration":115,"mime":"video/mp4; codecs=\"avc1.640015\"","revision":"ae191208a58502b5","parts":[112326,120435,134476,135754,135656,131037,141601,138004,132497,135735,97145,131243,139018,17509]},
+  "escape-pc-demo.mp4": {"bytes":33776,"size":510519,"duration":28,"mime":"video/mp4; codecs=\"avc1.640015\"","revision":"ec9504c95a8012a5","parts":[151538,142356,148336,34513]},
 }

@@ -2,12 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { prioritizePlayingVideo, registerPreviewWarmup } from '../src/previewWarmup.js'
 
-function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
+function page({ manual = false, saveData = false, effectiveType = '4g', downlink = 10 } = {}) {
   let clock = 0, next = 0, observer
   const tasks = new Map(), videos = [], handlers = new Map()
   const doc = new EventTarget()
   const prefs = Object.assign(new EventTarget(), { matches: manual })
-  const net = Object.assign(new EventTarget(), { saveData, effectiveType })
+  const net = Object.assign(new EventTarget(), { saveData, effectiveType, downlink })
   const win = Object.assign(new EventTarget(), {
     innerHeight: 800, location: { origin: 'https://portfolio.example' }, navigator: { connection: net },
     matchMedia: () => prefs, performance: { now: () => clock },
@@ -26,7 +26,7 @@ function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
   return {
     doc, prefs, net,
     scroll(y) { win.scrollY = y; win.dispatchEvent(new Event('scroll')) },
-    film(name, y, options = {}) {
+    film(name, y, options = {}, callbacks = {}) {
       const frame = { y, getBoundingClientRect() { return { top: this.y, bottom: this.y + 400 } } }
       const video = { ownerDocument: doc, tagName: 'VIDEO', loop: true, muted: true, src: null, paused: true,
         readyState: 0, duration: 15, currentTime: 0, buffered: { length: 0 }, loads: 0,
@@ -34,7 +34,7 @@ function page({ manual = false, saveData = false, effectiveType = '4g' } = {}) {
       videos.push(video)
       const src = `/XIAOKAI/media/quick/${name}.mp4`
       let released = 0
-      const registration = registerPreviewWarmup(video, frame, src, { onRelease: () => released++ })
+      const registration = registerPreviewWarmup(video, frame, src, { onRelease: () => released++, ...callbacks })
       return { video, src, frame, registration, get released() { return released },
         near: (on = true) => observer?.([{ target: frame, isIntersecting: on }]) }
     },
@@ -85,7 +85,8 @@ test('foreground buffering cancels the speculative load and a later playable ran
   next.near(); site.tick(); assert.equal(next.video.src, null)
   current.video.readyState = 4; current.video.buffered = { length: 1, start: () => 0, end: () => 3 }
   site.emit('playing', current.video); site.tick(); assert.equal(next.video.src, null)
-  current.video.buffered.end = () => 12; site.emit('progress', current.video); site.tick(); assert.equal(next.video.src, next.src)
+  current.video.buffered.end = () => 12; site.emit('progress', current.video); site.tick(); assert.equal(next.video.src, null)
+  current.video.buffered.end = () => 15; site.emit('progress', current.video); site.tick(); assert.equal(next.video.src, next.src)
   current.video.readyState = 2; site.emit('waiting', current.video)
   assert.equal(next.video.src, null); assert.equal(next.video.loads, 1); assert.equal(next.released, 1)
   site.tick(4000); current.video.readyState = 4; site.emit('playing', current.video); site.tick(); assert.equal(next.video.src, next.src)
@@ -103,6 +104,17 @@ test('a visible autoplay destination gets its connection before the next offscre
   prioritizePlayingVideo(target.video)
   assert.equal(next.video.src, null)
   target.registration.destroy(); next.registration.destroy()
+})
+
+test('slow and unmeasured links can warm a bounded opening but never request an offscreen full MP4', () => {
+  for (const downlink of [2, null]) {
+    const site = page({ downlink }), ordinary = site.film('pcg-demo', 850)
+    let openings = 0
+    const short = site.film('escape-pc-demo', 1100, {}, { warmOpening: () => { openings++ } })
+    ordinary.near(); short.near(); site.tick()
+    assert.equal(ordinary.video.src, null); assert.equal(openings, 1); assert.equal(short.video.src, null)
+    ordinary.registration.destroy(); short.registration.destroy()
+  }
 })
 
 test('a linked project heading reserves the warm slot for its own preview', () => {

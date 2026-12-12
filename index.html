@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-  <head data-hero-video="%BASE_URL%media/quick/portfolio-hero-web.mp4?v=artwork-first">
+  <head data-hero-video="%BASE_URL%media/clarity/portfolio-hero-web.mp4">
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
@@ -13,6 +13,7 @@
       // Start the real media element while the browser loads the application.
       // HeroVideo adopts this element, including its existing byte ranges.
       (() => {
+        /* @inline-video-quality */
         const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
         const preferences = matchMedia('(max-width: 800px), (pointer: coarse), (prefers-reduced-motion: reduce)')
         const manual = () => preferences.matches || connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '')
@@ -28,18 +29,11 @@
           }
           if (!Object.hasOwn(files, hash)) return
           const directory = new URL(document.head.dataset.heroVideo, document.baseURI)
-          const url = new URL(files[hash] + '.mp4', directory)
+          const source = new URL(files[hash] + '.mp4', directory)
+          const url = new URL(portfolioQuality.selectVideoQuality(source.href, { win: window }), directory)
           if (url.origin !== location.origin) return
-          if (hash === '#escape' && window.fetch && window.AbortSignal?.timeout && window.URL?.createObjectURL &&
-              window.MediaSource?.isTypeSupported('%VITE_ESCAPE_OPENING_MIME%')) {
-            url.pathname = url.pathname.replace('/media/quick/', '/media/start/')
-            url.searchParams.set('clip', '%VITE_ESCAPE_OPENING_REVISION%')
-            const response = window.fetch(url, { mode: 'same-origin', priority: 'high', signal: window.AbortSignal.timeout(15000) })
-            response.catch(() => {})
-            window.portfolioLoopOpening = { url: url.href, response }
-            return
-          }
           const video = document.createElement('video')
+          video.dataset.portfolioSource = url.pathname
           video.muted = video.defaultMuted = video.playsInline = video.loop = true
           const listeners = new AbortController()
           const options = { signal: listeners.signal, passive: true }
@@ -88,48 +82,42 @@
           return
         }
         const video = document.createElement('video')
+        const selectedHero = portfolioQuality.selectVideoQuality(document.head.dataset.heroVideo, { win: window })
+        video.dataset.portfolioSource = document.head.dataset.heroVideo = selectedHero
         video.muted = true
         video.playsInline = true
         window.portfolioIntroVideo = video
-        const openingMime = '%VITE_HERO_OPENING_MIME%'
-        if (window.MediaSource?.isTypeSupported(openingMime) && window.fetch && window.URL?.createObjectURL) {
-          const url = new URL(document.head.dataset.heroVideo, document.baseURI)
-          url.pathname = url.pathname.replace('/media/quick/', '/media/start/')
-          url.searchParams.set('clip', '%VITE_HERO_OPENING_REVISION%')
-          const controller = new AbortController()
-          const response = fetch(url, { signal: controller.signal, priority: 'high', mode: 'same-origin' })
-          response.catch(() => {})
-          // Drop an unclaimed opening if the visitor leaves before the app mounts.
-          const listeners = new AbortController()
-          const options = { signal: listeners.signal }
-          const primer = { url: url.href, controller, response, claim: () => {
-            listeners.abort()
-            window.portfolioHeroOpening = null
-          } }
-          window.portfolioHeroOpening = primer
-          function release() { primer.claim(); controller.abort() }
-          function check() { if (document.hidden || manual() || (location.hash && location.hash !== '#top')) release() }
-          window.addEventListener('pagehide', release, options)
-          window.addEventListener('hashchange', check, options)
-          document.addEventListener('visibilitychange', check, options)
-          preferences.addEventListener?.('change', check, options)
-          connection?.addEventListener?.('change', check, options)
-        } else {
-          video.preload = 'auto'
-          video.src = document.head.dataset.heroVideo
-        }
+        video.preload = 'auto'
+        video.src = selectedHero
       })()
     </script>
     <title>施凯峰 XIAOKAI | 游戏开发 · 技术美术 · UE5 / Unity</title>
     <style>
       .boot-fallback{box-sizing:border-box;min-height:100svh;display:flex;flex-direction:column;justify-content:center;max-width:780px;margin:auto;padding:40px 24px;color:#18252b;font:16px/1.8 system-ui,"Microsoft YaHei",sans-serif}.boot-fallback h1{font-size:clamp(28px,6vw,48px);line-height:1.2}.boot-fallback p{color:#526269}.boot-fallback a{display:inline-block;padding:10px 0;color:#234eae}.boot-fallback small{font-size:13px;color:#697477}body{margin:0;background:#eef2f1}
-      #boot-intro{max-width:none;align-items:flex-start;padding-inline:max(6vw,24px);color:white;background:#101315 linear-gradient(90deg,rgba(7,11,13,.78),rgba(7,11,13,.32)) center/cover}
-      #boot-intro{background-image:linear-gradient(90deg,rgba(7,11,13,.78),rgba(7,11,13,.32)),url('/media/posters/portfolio-hero.webp')}
+      #boot-intro{position:relative;isolation:isolate;overflow:hidden;max-width:none;align-items:flex-start;padding-inline:max(6vw,24px);color:white;background:#101315}
+      #boot-intro::before{content:"";position:absolute;z-index:-1;inset:0;background:linear-gradient(90deg,rgba(7,11,13,.82),rgba(7,11,13,.34));pointer-events:none}
+      #boot-poster,#boot-hero-media{position:absolute;z-index:-2;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 42%;pointer-events:none}
+      #boot-hero-media .hero-video{display:block;width:100%;height:100%;object-fit:cover;object-position:center 42%;opacity:0}
+      #boot-hero-media .hero-video.is-ready{opacity:1}
+      #boot-playback{margin:8px 0;padding:4px 12px;border:1px solid currentColor;border-radius:3px;color:inherit;background:rgba(10,13,15,.45);font:inherit;cursor:pointer}
+      #boot-intro [hidden]{display:none}
       #boot-intro p,#boot-intro a,#boot-intro small{color:inherit}
     </style>
   </head>
   <body>
-    <div id="root"><main class="boot-fallback" id="boot-intro"><h1>施凯峰 XIAOKAI</h1><p>游戏开发 · 技术美术 · UE5 / Unity</p><p>正在加载作品集。网络较慢时，也可以先查看视频或下载简历。</p><a href="https://www.bilibili.com/video/BV1Gxu265EJn/">在 B 站看完整作品集 ↗</a><a href="%BASE_URL%media/shi-kaifeng-resume.pdf">下载个人简历</a><small>联系邮箱 3126976394@qq.com</small></main></div>
+    <main class="boot-fallback" id="boot-intro">
+      <img id="boot-poster" src="%BASE_URL%media/posters/portfolio-hero.webp" alt="" width="1280" height="720" fetchpriority="high">
+      <div id="boot-hero-media" aria-hidden="true"></div>
+      <h1>施凯峰 XIAOKAI</h1>
+      <p>游戏开发 · 技术美术 · UE5 / Unity</p>
+      <p id="boot-status">正在加载作品集。网络较慢时，也可以先查看视频或下载简历。</p>
+      <a href="https://www.bilibili.com/video/BV1Gxu265EJn/">在 B 站看完整作品集 ↗</a>
+      <a href="%BASE_URL%media/shi-kaifeng-resume.pdf">下载个人简历</a>
+      <button id="boot-playback" type="button" hidden>播放背景视频</button>
+      <a id="boot-retry" href="" hidden>重新加载页面</a>
+      <small>联系邮箱 3126976394@qq.com</small>
+    </main>
+    <div id="root"></div>
     <noscript><p>请启用 JavaScript 浏览互动页面，也可通过上方链接查看作品与简历。</p></noscript>
     <script type="module" src="/src/main.jsx"></script>
   </body>

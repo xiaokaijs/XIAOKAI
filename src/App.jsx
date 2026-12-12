@@ -17,7 +17,9 @@ import {
   Sparkles,
 } from 'lucide-react'
 import Grainient from './Grainient.jsx'
-import { getPlaybackPolicy, manageVideo, useManagedVideo } from './mediaPlayback.js'
+import { getPlaybackPolicy } from './mediaPlayback.js'
+import { useManagedVideo } from './useManagedVideo.js'
+import { bindHeroVideo } from './heroVideo.js'
 import { matchProjectPreview, usePrimedProjectVideo } from './usePrimedProjectVideo.js'
 import './media.css'
 
@@ -818,47 +820,37 @@ function usePortfolioMotion(scopeRef) {
   }, [scopeRef])
 }
 
-function HeroVideo() {
+function MediaNotice({ hero = false, status, slow, onResume, onLeave, watchUrl }) {
+  const buffering = status === 'buffering'
+  if (!buffering && status !== 'error' && !(status === 'loading' && slow)) return null
+  let message = '正在缓冲高清视频。'
+  if (status === 'error') message = '视频加载失败，可点播放重试。'
+  if (buffering) message = '网络较慢，正在缓存后续画面，稍后会自动续播。'
+  return (
+    <div className={hero ? 'hero-media-status' : 'media-status'}>
+      <span role="status">{message}</span>{' '}
+      {buffering && <><button type="button" onClick={onResume}>立即播放</button>{' '}</>}
+      <a href={watchUrl || bilibiliProfile} target="_blank" rel="noreferrer" onClick={onLeave}>
+        {hero ? '在 B 站看作品集' : watchUrl ? '在 B 站观看' : '查看 B 站主页'} ↗
+      </a>
+    </div>
+  )
+}
+
+function HeroVideo({ onReady }) {
   const host = useRef(null)
   const controller = useRef(null)
   const [playback, setPlayback] = useState({ status: 'idle', paused: true, slow: false })
   const { status, paused } = playback
   useLayoutEffect(() => {
-    const video = window.portfolioIntroVideo || document.createElement('video')
-    video.muted = true
-    video.playsInline = true
-    video.loop = true
-    video.className = 'hero-video'
-    video.setAttribute('aria-hidden', 'true')
-    if (!video.hasAttribute('src')) video.preload = 'none'
-    window.portfolioIntroVideo = video
-    host.current.appendChild(video)
-
-    const reveal = () => {
-      if (video.readyState >= 2) video.classList.add('is-ready')
-    }
-    const clear = () => { video.classList.remove('is-ready') }
-    const mediaEvents = ['loadeddata', 'playing']
-    for (const event of mediaEvents) video.addEventListener(event, reveal)
-    video.addEventListener('emptied', clear)
-    reveal()
-
-    // React development StrictMode remounts effects immediately. Attach the
-    // owner after that check so its cleanup cannot cancel the primed request.
-    let mounted = true
-    queueMicrotask(() => {
-      if (!mounted) return
-      const src = document.head.dataset.heroVideo
-      controller.current = manageVideo(video, host.current.parentElement, src, !getPlaybackPolicy().manual, setPlayback)
-    })
+    const binding = bindHeroVideo(host.current, setPlayback)
+    controller.current = binding
+    onReady()
     return () => {
-      mounted = false
-      for (const event of mediaEvents) video.removeEventListener(event, reveal)
-      video.removeEventListener('emptied', clear)
-      controller.current?.destroy()
+      binding.release()
       controller.current = null
     }
-  }, [])
+  }, [onReady])
 
   return (
     <>
@@ -873,12 +865,8 @@ function HeroVideo() {
       >
         {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
       </button>
-      {(status === 'error' || (status === 'loading' && playback.slow)) && (
-        <span className="hero-media-status" role="status">
-          {status === 'error' ? '视频加载失败，可点播放重试。' : '视频加载较慢。'}
-          <a href={bilibiliReel} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>在 B 站看作品集 ↗</a>
-        </span>
-      )}
+      <MediaNotice hero status={status} slow={playback.slow} watchUrl={bilibiliReel}
+        onResume={() => controller.current?.resumeNow()} onLeave={() => controller.current?.pause()} />
     </>
   )
 }
@@ -1027,12 +1015,7 @@ function InlineMediaFigure({ media, primary, playback }) {
           </video>}
           <img className={`media-poster ${hasFrame ? 'is-hidden' : ''}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
           {showStart && <button className="media-start" type="button" onClick={toggle} aria-label={`播放${media.title}`}><Play size={22} fill="currentColor" /><span>{status === 'error' ? '重新加载视频' : '点击播放'}</span></button>}
-          {((status === 'loading' && slow) || status === 'error') && (
-            <span className="media-status" role="status">
-              {status === 'error' ? '暂时无法播放，可点重试。' : '正在缓冲。'}{' '}
-              <a href={media.bilibili || bilibiliProfile} target="_blank" rel="noreferrer" onClick={pause}>{media.bilibili ? '在 B 站观看' : '查看 B 站主页'} ↗</a>
-            </span>
-          )}
+          <MediaNotice status={status} slow={slow} watchUrl={media.bilibili} onResume={playback.resumeNow} onLeave={pause} />
           </>
         )}
         {isLoop && !showStart && (
@@ -1112,7 +1095,7 @@ function ProjectEntry({ project }) {
   )
 }
 
-function App() {
+function App({ onHeroReady }) {
   const appRef = useRef(null)
   const [backgroundEnabled, setBackgroundEnabled] = useState(false)
   usePortfolioMotion(appRef)
@@ -1188,7 +1171,7 @@ function App() {
               <span className="hero-opening-rule" />
             </div>
           </div>
-          <HeroVideo />
+          <HeroVideo onReady={onHeroReady} />
           <div className="hero-wash" aria-hidden="true" />
           <div className="hero-content page-width">
             <p className="hero-kicker">GAME DEVELOPMENT · TECHNICAL ART · UE5 / UNITY</p>

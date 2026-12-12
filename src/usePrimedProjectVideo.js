@@ -5,7 +5,10 @@ import { quickVideoSource } from './videoSources.js'
 export function matchProjectPreview(anchor, media) {
   const preview = window.portfolioProjectPreview
   if (!preview || media.type !== 'video' || media.playback !== 'loop' || preview.hash !== '#' + anchor) return null
-  return new URL(quickVideoSource(media.src), document.baseURI).href === preview.url ? preview : null
+  // Compare the work identity across its encodes. A connection hint may have
+  // changed since parsing; the detached element keeps the actual chosen file.
+  const canonical = url => quickVideoSource(new URL(url, document.baseURI).href)
+  return canonical(media.src) === canonical(preview.url) ? preview : null
 }
 
 export function usePrimedProjectVideo(preview, src, title) {
@@ -38,5 +41,6 @@ export function usePrimedProjectVideo(preview, src, title) {
       video.remove()
     }
   }, [preview, src, title])
-  return { ...state, frameRef, markerRef, toggle: () => player.current?.toggle(), pause: () => player.current?.pause() }
+  return { ...state, frameRef, markerRef, toggle: () => player.current?.toggle(),
+    pause: () => player.current?.pause(), resumeNow: () => player.current?.resumeNow() }
 }

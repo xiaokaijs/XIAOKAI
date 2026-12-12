@@ -1,17 +1,22 @@
-import { defineConfig } from 'vite'
+import { readFile } from 'node:fs/promises'
+import { defineConfig, transformWithEsbuild } from 'vite'
 import react from '@vitejs/plugin-react'
-import { inlineStartData } from './src/inlineStartData.js'
-
-const hero = inlineStartData['portfolio-hero-web.mp4']
-const escape = inlineStartData['escape-pc-demo.mp4']
 
 export default defineConfig({
   base: '/XIAOKAI/',
-  define: {
-    'import.meta.env.VITE_HERO_OPENING_MIME': JSON.stringify(hero.mime),
-    'import.meta.env.VITE_HERO_OPENING_REVISION': JSON.stringify(hero.revision),
-    'import.meta.env.VITE_ESCAPE_OPENING_MIME': JSON.stringify(escape.mime),
-    'import.meta.env.VITE_ESCAPE_OPENING_REVISION': JSON.stringify(escape.revision),
-  },
-  plugins: [react()],
+  plugins: [react(), {
+    name: 'inline-portfolio-video-policy',
+    transformIndexHtml: {
+      order: 'pre',
+      async handler(html) {
+        // The parser can start the exact file the player will adopt, even
+        // while the JS entry is in transit. Both run the same source policy.
+        const source = await readFile(new URL('./src/videoQuality.js', import.meta.url), 'utf8')
+        const { code } = await transformWithEsbuild(source, 'videoQuality.js', {
+          loader: 'js', format: 'iife', globalName: 'portfolioQuality', minify: true, target: 'es2020',
+        })
+        return html.replace('/* @inline-video-quality */', () => code)
+      },
+    },
+  }],
 })

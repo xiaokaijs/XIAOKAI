@@ -79,7 +79,20 @@
   pointer-events: none;
 }
 
-.media-status a { pointer-events: auto; text-decoration: underline; }
+:is(.hero-media-status, .media-status) :is(a, button) {
+  pointer-events: auto;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+:is(.hero-media-status, .media-status) button {
+  background: transparent;
+  border: 0;
+  padding: 3px 4px;
+  font: inherit;
+  cursor: pointer;
+}
+.is-interactive .media-status { bottom: 48px; }
 .media-original-link {
   display: inline-flex;
   align-items: center;

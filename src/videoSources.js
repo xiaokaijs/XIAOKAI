@@ -1,7 +1,6 @@
-// Keep the same preview URL through preloading, playback and repeat visits.
-// The caption links directly to the original when the visitor wants detail.
+// Canonical low-data URL for this edit, also used to match a primed element.
 export function quickVideoSource(path) {
-  return path.replace(/\/media\/(films|stream|mobile)\//, '/media/quick/')
+  return path.replace(/\/media\/(films|previews|clarity|stream|mobile)\//, '/media/quick/')
 }
 
 const productionOrigin = 'https://xiaokaijs.github.io'

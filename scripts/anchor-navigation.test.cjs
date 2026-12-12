@@ -29,10 +29,16 @@ test('late animation initialization preserves fragment navigation and manual scr
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
       const network = await page.context().newCDPSession(page)
       await network.send('Network.enable')
-      // A slow route on a normal desktop connection still allows muted autoplay.
+      // Throttling requests does not fix the browser's network-quality hint.
+      // A 3G hint deliberately turns animations off; this case needs a normal
+      // desktop connection with a slow route so the animation can arrive late.
       await network.send('Network.emulateNetworkConditionsByRule', {
         offline: false,
         matchedNetworkConditions: [{ urlPattern: '', latency: 100, downloadThroughput: 250000, uploadThroughput: 125000 }],
+      })
+      await page.addInitScript(() => {
+        const connection = Object.assign(new EventTarget(), { effectiveType: '4g', downlink: 2, rtt: 100, saveData: false })
+        Object.defineProperty(navigator, 'connection', { configurable: true, value: connection })
       })
       let releaseMotion
       const gate = new Promise(resolve => { releaseMotion = resolve })
@@ -44,9 +50,10 @@ test('late animation initialization preserves fragment navigation and manual scr
         await route.continue()
       })
       const hash = moved ? '#contact' : '#pcg-forest'
-      const request = page.waitForRequest('**/ScrollTrigger-*.js')
-      await page.goto(`${base}${hash}`, { waitUntil: 'domcontentloaded' })
-      await request
+      await Promise.all([
+        page.waitForRequest('**/ScrollTrigger-*.js'),
+        page.goto(`${base}${hash}`, { waitUntil: 'domcontentloaded' }),
+      ])
       await page.waitForFunction(() => document.querySelector('.site-shell') && scrollY > 0)
       const initial = await page.evaluate(readPosition)
       assert.ok(Math.abs(initial.anchorDrift) <= 3, `initial anchor drift ${initial.anchorDrift}px`)

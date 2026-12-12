@@ -20,10 +20,11 @@ function waitForUpdate(target, event, signal, start) {
 }
 
 // Send incoming bytes promptly near the playhead. Coalesce reads when ahead.
-async function appendStream(response, skip, expected, append, needsData, touch, wholeOpening = false) {
+async function appendStream(response, skip, expected, append, needsData, touch, firstBuffer = 0) {
   const reader = response.body?.getReader()
   if (!reader) throw new Error('Streaming response unavailable')
-  const batch = new Uint8Array(wholeOpening ? expected : 32 * 1024)
+  let opening = Math.max(0, firstBuffer - skip)
+  let batch = new Uint8Array(opening || 32 * 1024)
   let used = 0
   let received = 0
   try {
@@ -41,9 +42,13 @@ async function appendStream(response, skip, expected, append, needsData, touch, 
         batch.set(value.subarray(offset, offset + count), used)
         used += count
         offset += count
-        if (used === batch.length) { await append(batch); used = 0 }
+        if (used === batch.length) {
+          await append(batch)
+          used = 0
+          if (opening) { opening = 0; batch = new Uint8Array(32 * 1024) }
+        }
       }
-      if (!wholeOpening && used >= 4096 && needsData()) {
+      if (!opening && used >= 4096 && needsData()) {
         await append(batch.subarray(0, used))
         used = 0
       }
@@ -63,11 +68,11 @@ function inlineStartInfo(siteSource) {
   const address = new URL(siteSource, browser.location.href)
   const name = /\/media\/quick\/([^/]+\.mp4)$/.exec(address.pathname)?.[1]
   if (!name || address.origin !== browser.location.origin || !/^https?:$/.test(address.protocol) || !Object.hasOwn(inlineStartData, name)) return null
-  const { bytes, size, duration, mime, revision, parts } = inlineStartData[name]
+  const { bytes, size, duration, mime, revision, parts, firstBuffer } = inlineStartData[name]
   if (!(bytes > 0 && size > bytes && duration > 0) || !parts?.length || !Media.isTypeSupported(mime)) return null
   address.searchParams.set('clip', revision)
   address.pathname = address.pathname.replace('/media/quick/', '/media/start/')
-  return { address, sizes: [bytes, ...parts], duration, mime, hero: name === 'portfolio-hero-web.mp4',
+  return { address, sizes: [bytes, ...parts], duration, mime, firstBuffer, hero: name === 'portfolio-hero-web.mp4',
     reusableOpening: name === 'escape-pc-demo.mp4' && bytes <= 65536 && size <= 600 * 1024 && Boolean(browser.AbortSignal?.timeout) }
 }
 
@@ -216,9 +221,10 @@ export function openInlineStart(video, siteSource, onFallback, resumeAt = 0) {
           committed += part.byteLength
           onProgress(committed)
         }
-        // Present the ambient reel after it has a full opening to play while
-        // the next file loads. Interactive films still expose their first frame immediately.
-        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() }, !index && (hero || sharedOpening))
+        // A few complete seconds protect the opening reel from an immediate stall.
+        // The rest of the same response can keep loading after the first frame.
+        const firstBuffer = index === 0 ? (info.firstBuffer || (sharedOpening ? sizes[0] : 0)) : 0
+        await appendStream(response, committed, sizes[index], append, needsData, () => { lastActivity = performance.now() }, firstBuffer)
         if (capture) replayParts.set(index, capture)
         return
       } catch (error) {

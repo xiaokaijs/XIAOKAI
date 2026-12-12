@@ -13,7 +13,7 @@ for (const clip of startClips) {
   test(`${name} opens independently and continues at an identical fragment boundary`, () => {
     const start = readFileSync(new URL(`start/${name}`, base))
     const full = readFileSync(new URL(`quick/${name}`, base))
-    const { bytes, size, mime, revision, parts } = inlineStartData[name]
+    const { bytes, size, mime, revision, parts, firstBuffer } = inlineStartData[name]
     const boxes = [...mp4Boxes(start)]
     const moof = boxes.find(box => box.type === 'moof')
     const indices = boxes.filter(box => box.type === 'sidx')
@@ -34,6 +34,16 @@ for (const clip of startClips) {
       assert.ok(duration / start.readUInt32BE(pos + 16) >= target - 0.05 && duration / start.readUInt32BE(pos + 16) <= target + 2.05)
     }
     if (clip === 'escape-pc-demo') assert.ok(bytes < 64 * 1024, 'keep the reusable preview opening small')
+    if (clip === 'portfolio-hero-web') {
+      const prefix = [...mp4Boxes(start.subarray(0, firstBuffer))]
+      assert.equal(prefix.at(-1).type, 'mdat')
+      assert.ok(firstBuffer > 0 && firstBuffer < bytes * 0.65)
+      const { pos } = indices[0]
+      let ticks = 0
+      for (let i = 0; i < prefix.filter(box => box.type === 'moof').length; i++) ticks += start.readUInt32BE(pos + 44 + i * 12)
+      const seconds = ticks / start.readUInt32BE(pos + 16)
+      assert.ok(seconds >= 4 && seconds <= 6)
+    }
     const avc = full.indexOf('avcC')
     assert.equal(mime, `video/mp4; codecs="avc1.${full.subarray(avc + 5, avc + 8).toString('hex')}${hasAudio ? ',mp4a.40.2' : ''}"`)
     assert.equal(digest(start.subarray(0, indices[0].pos)), digest(full.subarray(0, indices[0].pos)))

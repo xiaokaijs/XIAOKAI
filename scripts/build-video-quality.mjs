@@ -8,7 +8,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const media = resolve(root, 'public/media')
 const staging = resolve(root, 'tmp/video-quality-20261104')
 const clips = [
-  { name: 'portfolio-hero-web', source: 'F:/Videos/作品集/作品集.mp4', cuts: [[0, 115]] },
+  { name: 'portfolio-hero-web', source: 'F:/Videos/作品集/ZPJ.mp4', cuts: [[0, 115]] },
   { name: 'mmd03-middle-loop', source: 'F:/Videos/作品集/MMD03.mp4', cuts: [[48, 15]] },
   { name: 'stylized-breakdown-web', source: 'F:/Videos/作品集/角色风格化渲染技术内容.mp4', audio: true },
   { name: 'bg3-ai-reconstruction', source: 'F:/Videos/博德之门3.mp4' },

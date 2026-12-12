@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { mp4Boxes } from './build-inline-starts.mjs'
 import { openInlineStart, reusableOpeningWarmup } from '../src/inlineStart.js'
 import { inlineStartData } from '../src/inlineStartData.js'
 
@@ -91,6 +92,32 @@ test('a missing continuation falls back once and the incomplete stream is releas
   assert.equal(film.fallbacks, 1)
   assert.deepEqual(film.requests.map(request => request.index), [0, 1])
   assert.deepEqual(film.revoked, ['blob:film'])
+})
+
+test('the hero releases its buffered first frames before the rest of the opening has arrived', { timeout: 2500 }, async t => {
+  const hero = readClip('portfolio-hero-web')
+  const opening = hero.segments[0]
+  const { firstBuffer } = hero.metadata
+  // The second media fragment ends at 2.5 seconds in the opening used here.
+  const earlyBytes = [...mp4Boxes(opening)].filter(box => box.type === 'mdat')[1].end
+  assert.ok(earlyBytes < firstBuffer && firstBuffer < opening.length)
+  let source
+  const body = new ReadableStream({ start(controller) { source = controller } })
+  const film = player(t, index => index === 0 ? new Response(body) : undefined, undefined, { clip: hero })
+
+  source.enqueue(opening.subarray(0, earlyBytes))
+  await new Promise(setImmediate)
+  assert.equal(film.chunks.length, 0)
+
+  source.enqueue(opening.subarray(earlyBytes, firstBuffer))
+  await new Promise(setImmediate)
+  assert.deepEqual(Buffer.concat(film.chunks), opening.subarray(0, firstBuffer))
+
+  source.enqueue(opening.subarray(firstBuffer))
+  source.close()
+  assert.equal(await film.result, 'ended')
+  assert.equal(film.requests.filter(request => request.index === 0).length, 1)
+  assert.deepEqual(Buffer.concat(film.chunks), Buffer.concat(hero.segments))
 })
 
 test('Escape approaching, opening, leaving before a frame and returning share one request for the opening', { timeout: 2500 }, async t => {

@@ -88,7 +88,9 @@ function coordinate(win, doc) {
         continue
       }
       if (card !== prepared && (card.retryAt > win.performance.now() || card.video.getAttribute('src'))) continue
-      if (!card.warmOpening && !allowFullFile) continue
+      // Browsers may fetch an entire MP4 for metadata. Only the small quick
+      // encodes are eligible for speculative downloads, even on a fast link.
+      if (!card.warmOpening && (!allowFullFile || !card.src.includes('/media/quick/'))) continue
       if (scrollingDown ? bottom < height / 2 : top > height / 2) continue
       if (bottom > top && distance <= minDistance) { closest = card; minDistance = distance }
     }
@@ -190,7 +192,7 @@ export function prioritizePlayingVideo(video) {
   coordinators.get(video.ownerDocument)?.prioritize(video)
 }
 
-// Register normal loop cards with their same-site quick URL. The hero is
+// Register normal loop cards with their selected same-site URL. The hero is
 // primed separately. take() explicitly transfers the slot before native play.
 export function registerPreviewWarmup(video, frame, src, callbacks = {}) {
   const doc = video.ownerDocument
@@ -198,7 +200,7 @@ export function registerPreviewWarmup(video, frame, src, callbacks = {}) {
   if (!win?.IntersectionObserver || !win.matchMedia || !video.loop || !video.muted || win.matchMedia(manualQuery).matches ||
       win.navigator?.connection?.saveData || /(^|-)2g$|3g/.test(win.navigator?.connection?.effectiveType || '')) return null
   const url = new URL(src, doc.baseURI)
-  if (url.origin !== win.location.origin || !/\/media\/quick\/(?!portfolio-hero-web\.mp4$)[\w-]+\.mp4$/.test(url.pathname)) return null
+  if (url.origin !== win.location.origin || !/\/media\/(quick|clarity|previews|films)\/(?!portfolio-hero-web\.mp4$)[\w-]+\.mp4$/.test(url.pathname)) return null
   let coordinator = coordinators.get(doc)
   if (!coordinator) { coordinator = coordinate(win, doc); coordinators.set(doc, coordinator) }
   return coordinator.watch(video, frame, src, { awaitingAutoplay: () => video.paused, ...callbacks })

@@ -64,13 +64,14 @@ async function makeStart(file, stage) {
   const mime = `video/mp4; codecs="${videoCodec}${audio ? ',mp4a.40.2' : ''}"`
 
   const openingSeconds = file === 'escape-pc-demo.mp4' ? 2 : 8
-  let ticks = 0, fragments = 0, bytes = 0
+  let ticks = 0, fragments = 0, bytes = 0, firstBuffer = 0
   while (ticks < videoIndex.scale * openingSeconds) {
     const moof = boxes[first + fragments * 2], mdat = boxes[first + fragments * 2 + 1]
     if (moof?.type !== 'moof' || mdat?.type !== 'mdat' ||
         indices.some(index => index.sizes[fragments] !== mdat.end - moof.pos)) throw Error('Invalid fragment boundary')
     ticks += videoIndex.durations[fragments++]
     bytes = mdat.end
+    if (file === 'portfolio-hero-web.mp4' && !firstBuffer && ticks >= videoIndex.scale * 4) firstBuffer = bytes
   }
   if (ticks / videoIndex.scale > 10) throw Error('Opening fragments exceed 10 seconds')
   const opening = Buffer.from(data.subarray(0, bytes))
@@ -116,7 +117,7 @@ async function makeStart(file, stage) {
   if (from !== data.length || !parts.length) throw Error(`Incomplete continuation for ${file}`)
   console.log(`${file} | opening ${startDuration}s, ${bytes} bytes | ${parts.length} continuation parts | full ${duration}s`)
   const revision = createHash('sha256').update(data).update(opening).digest('hex').slice(0, 16)
-  return { bytes, size: data.length, duration, mime, revision, parts }
+  return { bytes, size: data.length, duration, mime, revision, parts, ...(firstBuffer ? { firstBuffer } : {}) }
 }
 
 export async function buildInlineStarts() {

@@ -2,42 +2,37 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { Script } from 'node:vm'
 import test from 'node:test'
-import { reusableOpeningWarmup } from '../src/inlineStart.js'
-import { inlineStartData } from '../src/inlineStartData.js'
+import * as portfolioQuality from '../src/videoQuality.js'
 
 const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8')
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
-const escapeFile = 'escape-pc-demo.mp4'
-const escapeInfo = inlineStartData[escapeFile]
-const boot = new Script(html.match(/<script>([\s\S]*?portfolioProjectPreview[\s\S]*?)<\/script>/)[1]
-  .replaceAll('%VITE_ESCAPE_OPENING_MIME%', escapeInfo.mime)
-  .replaceAll('%VITE_ESCAPE_OPENING_REVISION%', escapeInfo.revision))
+const boot = new Script(html.match(/<script>([\s\S]*?portfolioProjectPreview[\s\S]*?)<\/script>/)[1])
 const site = 'https://example.test/XIAOKAI/'
 
 function start(hash, settings = {}) {
   const window = new EventTarget()
   const document = Object.assign(new EventTarget(), { baseURI: site, hidden: !!settings.hidden,
-    head: { dataset: { heroVideo: settings.hero || '/XIAOKAI/media/quick/portfolio-hero-web.mp4?v=artwork-first' } } })
+    head: { dataset: { heroVideo: settings.hero || '/XIAOKAI/media/clarity/portfolio-hero-web.mp4' } } })
   const preferences = Object.assign(new EventTarget(), { matches: !!settings.manual })
-  const connection = Object.assign(new EventTarget(), { effectiveType: '4g', ...settings.connection })
+  const connection = Object.assign(new EventTarget(), { effectiveType: '4g', downlink: 0.22, ...settings.connection })
   const made = [], timers = new Set()
   const location = new URL(hash, site)
-  Object.assign(window, { location }, settings.browser)
+  Object.assign(window, { location, document, innerWidth: 1440, navigator: { connection }, matchMedia: () => preferences }, settings.browser)
   document.createElement = tag => {
     assert.equal(tag, 'video')
-    const video = Object.assign(new EventTarget(), { src: '', loads: 0,
+    const video = Object.assign(new EventTarget(), { src: '', dataset: {}, loads: 0,
       removeAttribute(name) { this[name] = '' }, load() { this.loads++ },
       getBoundingClientRect: () => ({ top: 1300, bottom: 1500 }) })
     made.push(video)
     return video
   }
-  boot.runInNewContext({ window, document, location, navigator: { connection }, URL, AbortController,
+  boot.runInNewContext({ window, document, location, navigator: { connection }, URL, AbortController, portfolioQuality,
     matchMedia: () => preferences, innerHeight: 900, requestAnimationFrame: fn => fn(),
     setTimeout(fn) { timers.add(fn); return fn }, clearTimeout(fn) { timers.delete(fn) } })
   return { window, document, made, location, preferences, connection, timers }
 }
 
-test('parse-time destinations match the actual card anchors and quick media files', () => {
+test('parse-time destinations match the actual card anchors and start at 720p even on very weak links', () => {
   const profile = app.match(/const profileFilm = \{([\s\S]*?)\n\}/)[1]
   const cards = [['profile', profile], ...app.split(/\n    slug: '/).slice(1).map(text => [text.split("'", 1)[0], text])]
   const expected = new Set()
@@ -49,12 +44,12 @@ test('parse-time destinations match the actual card anchors and quick media file
     expected.add('#' + slug)
     assert.ok(source, slug)
     assert.equal(made.length, 1, slug)
-    assert.equal(made[0].src, '/XIAOKAI/media/quick/' + source)
+    assert.equal(made[0].src, '/XIAOKAI/media/clarity/' + source)
     assert.equal(window.portfolioProjectPreview.hash, '#' + slug)
     assert.equal(window.portfolioProjectPreview.take(), made[0])
     assert.equal(window.portfolioProjectPreview.take(), null)
     assert.equal(window.portfolioIntroVideo, undefined)
-    assert.equal(readFileSync(new URL('../public/media/quick/' + source, import.meta.url)).byteLength > 0, true)
+    assert.equal(readFileSync(new URL('../public/media/clarity/' + source, import.meta.url)).byteLength > 0, true)
   }
   const mapping = html.match(/const files = \{([^}]+)\}/)[1]
   assert.deepEqual(new Set([...mapping.matchAll(/'(#[\w-]+)':/g)].map(match => match[1])), expected)
@@ -62,25 +57,16 @@ test('parse-time destinations match the actual card anchors and quick media file
   assert.match(app, /anchor="profile"/)
 })
 
-test('a desktop Escape deep link and subsequent card warmup share the opening, while mobile and save-data links request no video', async t => {
-  const opening = readFileSync(new URL('../public/media/start/' + escapeFile, import.meta.url))
-  const requests = []
-  const browser = { AbortSignal, URL: { createObjectURL() {} }, MediaSource: { isTypeSupported: mime => mime === escapeInfo.mime },
-    fetch(url) { requests.push(url.href); return Promise.resolve(new Response(opening)) } }
+test('mobile and save-data Escape links wait for a tap even when MediaSource is supported', () => {
+  const browser = { AbortSignal, URL: { createObjectURL() {} }, MediaSource: { isTypeSupported: () => true },
+    fetch() { assert.fail('should not prefetch') } }
   for (const settings of [{ manual: true }, { connection: { saveData: true } }, { connection: { effectiveType: '3g' } }]) {
     const view = start('#escape', { ...settings, browser })
     assert.equal(view.made.length, 0)
-    assert.equal(requests.length, 0)
   }
   const view = start('#escape', { browser })
-  assert.equal(view.made.length, 0)
-  assert.deepEqual(requests, [new URL(`media/start/${escapeFile}?clip=${escapeInfo.revision}`, site).href])
-  globalThis.window = view.window
-  t.after(() => { delete globalThis.window })
-  const warm = reusableOpeningWarmup(new URL('media/quick/' + escapeFile, site).href)
-  warm(); warm()
-  await new Promise(setImmediate)
-  assert.equal(requests.length, 1)
+  assert.equal(view.made[0].src, '/XIAOKAI/media/clarity/escape-pc-demo.mp4')
+  assert.equal(view.window.portfolioProjectPreview.take(), view.made[0])
 })
 
 test('desktop home keeps its original primer; manual, hidden, unrelated and foreign routes stay idle', () => {
@@ -96,6 +82,17 @@ test('desktop home keeps its original primer; manual, hidden, unrelated and fore
   for (const options of [{ manual: true }, { hidden: true }, { connection: { effectiveType: '3g' } },
     { connection: { saveData: true } }, { hero: 'https://other.test/foreign.mp4' }]) {
     assert.equal(start('#escape', options).made.length, 0)
+  }
+})
+
+test('a fast desktop primes the selected high-quality file, including a direct Escape link', () => {
+  for (const [hash, name] of [['#top', 'portfolio-hero-web'], ['#escape', 'escape-pc-demo']]) {
+    const { made, window } = start(hash, { connection: { downlink: 24 } })
+    assert.equal(made.length, 1)
+    const path = new URL(made[0].src, site).pathname
+    assert.equal(path, `/XIAOKAI/media/films/${name}.mp4`)
+    assert.equal(new URL(made[0].dataset.portfolioSource, site).pathname, path)
+    assert.equal(window.portfolioHeroOpening, undefined)
   }
 })
 

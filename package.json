@@ -7,8 +7,9 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test:media": "node --test scripts/*.test.mjs scripts/anchor-navigation.test.cjs",
+    "test:media": "node --test --test-concurrency=1 scripts/*.test.mjs scripts/*.test.cjs",
     "media:build": "node scripts/build-video-quality.mjs",
+    "media:clarity": "node scripts/build-clarity-previews.mjs",
     "media:stream": "node scripts/build-stream-previews.mjs",
     "media:quick": "node scripts/build-quick-previews.mjs"
   },

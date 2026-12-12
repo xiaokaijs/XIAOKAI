@@ -1,4 +1,4 @@
-import { lowerVideoQuality, selectVideoQuality } from './videoQuality.js'
+import { isLiteMode, lowerVideoQuality, preferPosters, selectVideoQuality } from './videoQuality.js'
 import { mapHeroTime, nativeHeroStart } from './heroTimeline.js'
 import { prioritizePlayingVideo, registerPreviewWarmup } from './previewWarmup.js'
 import { createRebufferGate } from './rebufferGate.js'
@@ -8,7 +8,7 @@ export function getPlaybackPolicy() {
   const compact = window.matchMedia('(max-width: 800px), (pointer: coarse)').matches
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   const limited = Boolean(connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || ''))
-  return { manual: compact || reduced || limited, compact, reduced, limited }
+  return { manual: compact || reduced || limited || isLiteMode(), compact, reduced, limited }
 }
 
 // The foreground slot keeps the most recently selected film, even while paused.
@@ -16,6 +16,15 @@ export function getPlaybackPolicy() {
 // callbacks for entering and leaving the viewport can arrive in either order.
 let active = null
 let warm = null
+let reserved = false
+
+// The full-buffer viewer owns the connection until its dialog closes.
+export function reservePlayback() {
+  reserved = true
+  active?.stop()
+  releaseParkedLoads(null)
+  return () => { reserved = false }
+}
 const parkedLoads = new Set()
 const retiredTier = /(^|\/)media\/(?:quick|stream|mobile|start)\//
 // The old AR preview is 540x960 even though all landscape previews are 720p.
@@ -44,6 +53,7 @@ function releaseParkedLoads(except) {
 }
 
 function claim(player, manual) {
+  if (reserved) return false
   if (active !== player && active?.manual && active.wantsPlayback() && active.inView() && !manual) return false
   releaseParkedLoads(player)
   if (active !== player) {
@@ -107,6 +117,7 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
       !restoring && inView() && /(?:^|\/)media\/(?:clarity|previews)\//.test(selectedSource) && !lowerVideoQuality(selectedSource),
     onHoldChange(holding) {
       if (holding) {
+        window.portfolioSlowMediaUntil = Date.now() + 90000
         clearWait()
         set({ status: 'buffering', paused: false })
       } else if (state.status === 'buffering') set({ status: 'loading' })
@@ -235,7 +246,10 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     if (!awaitingData()) return
     set({ status: 'loading' })
     if (!slowTimer) slowTimer = window.setTimeout(() => {
-      if (wanted && !video.paused && active === player) set({ slow: true })
+      if (wanted && !video.paused && active === player) {
+        if (!lowerVideoQuality(selectedSource)) window.portfolioSlowMediaUntil = Date.now() + 90000
+        set({ slow: true })
+      }
     }, 2600)
     // At the minimum clear rendition retain the pending play request. The
     // native player resumes automatically when a sufficient range arrives.
@@ -346,12 +360,15 @@ export function manageVideo(video, frame, src, mayAutoplay, update) {
     })
   }
 
-  const player = { manual: false, wantsPlayback: () => wanted, inView, canKeep, detach, pause }
+  const player = { manual: false, wantsPlayback: () => wanted, inView, canKeep, detach, pause,
+    stop() { userPaused = true; pause(); if (!canKeep()) detach() },
+  }
   function scheduleAutoplay() {
     window.clearTimeout(startTimer)
     if (!mayAutoplay || !visible || wanted || userPaused || document.hidden) return
     function whenSettled() {
       if (!visible || wanted || userPaused || document.hidden) return
+      if (reserved || (preferPosters() && !attached())) return
       const remaining = previewWarmup?.autoplayWait() ?? 0
       if (!Number.isFinite(remaining)) return
       if (remaining > 0) startTimer = window.setTimeout(whenSettled, remaining)

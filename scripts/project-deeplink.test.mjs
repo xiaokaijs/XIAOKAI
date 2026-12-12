@@ -57,6 +57,12 @@ test('parse-time destinations match the actual card anchors and start at 720p ev
   assert.match(app, /anchor="profile"/)
 })
 
+test('the light link skips both homepage and project video priming', () => {
+  for (const hash of ['', '#top', '#pcg-forest', '#profile']) {
+    assert.equal(start('?lite=1' + hash, { connection: { downlink: 24 } }).made.length, 0)
+  }
+})
+
 test('mobile and save-data Escape links wait for a tap even when MediaSource is supported', () => {
   const browser = { AbortSignal, URL: { createObjectURL() {} }, MediaSource: { isTypeSupported: () => true },
     fetch() { assert.fail('should not prefetch') } }

@@ -16,7 +16,7 @@
         /* @inline-video-quality */
         const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection
         const preferences = matchMedia('(max-width: 800px), (pointer: coarse), (prefers-reduced-motion: reduce)')
-        const manual = () => preferences.matches || connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '')
+        const manual = () => preferences.matches || connection?.saveData || /(^|-)2g$|3g/.test(connection?.effectiveType || '') || portfolioQuality.isLiteMode(window)
         if (manual() || document.hidden) return
         const hash = location.hash
         if (hash && hash !== '#top') {

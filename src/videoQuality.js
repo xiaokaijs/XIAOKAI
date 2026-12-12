@@ -82,6 +82,32 @@ function recentThroughput(performance, origin) {
   return Math.min(recent[Math.floor((recent.length - 1) / 2)], samples[0].rate * 1.25)
 }
 
+export function isLiteMode(win = globalThis.window) {
+  if (!win?.location?.href) return false
+  const mode = new URL(win.location.href).searchParams.get('lite')
+  if (mode === '0' || mode === '1') return mode === '1'
+  if (typeof win.portfolioLiteStart === 'boolean') return win.portfolioLiteStart
+  if (win.location.hostname !== 'xiaokaijs.github.io') return false
+  // The HTML may still be streaming. Freeze this choice through the React
+  // handoff; a later change of network hint must not orphan the primed video.
+  const nav = win.performance?.getEntriesByType?.('navigation')?.[0]
+  const hint = win.navigator?.connection?.downlink
+  const firstByte = nav?.responseStart - (nav?.startTime || 0)
+  return win.portfolioLiteStart = firstByte >= 1500 ||
+    (firstByte >= 500 && validRate(hint) && hint < 2) || (validRate(hint) && hint < 1)
+}
+
+// Only hold back new autoplay requests. Never discard a primed video or
+// switch off the whole UI because a script shared the network with a movie.
+export function preferPosters(win = globalThis.window) {
+  if (!win?.location?.href) return false
+  const mode = new URL(win.location.href).searchParams.get('lite')
+  if (mode === '1') return true
+  if (mode === '0') return false
+  const speed = recentThroughput(win.performance, win.location.origin)
+  return (speed !== null && speed < 0.85) || win.portfolioSlowMediaUntil > Date.now()
+}
+
 export function selectVideoQuality(src, { win = globalThis.window, width, pixelRatio, compact, connection, performance } = {}) {
   const asset = mediaAsset(src, win)
   if (!asset) return src

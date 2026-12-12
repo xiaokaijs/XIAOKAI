@@ -6,8 +6,10 @@ import {
   Boxes,
   Check,
   Cpu,
+  CloudDownload,
   Download,
   Gamepad2,
+  Images,
   Mail,
   MapPin,
   MessageCircle,
@@ -20,6 +22,8 @@ import Grainient from './Grainient.jsx'
 import { getPlaybackPolicy } from './mediaPlayback.js'
 import { useManagedVideo } from './useManagedVideo.js'
 import { bindHeroVideo } from './heroVideo.js'
+import { FilmViewer, useFilmViewer } from './FilmViewer.jsx'
+import { isLiteMode } from './videoQuality.js'
 import { matchProjectPreview, usePrimedProjectVideo } from './usePrimedProjectVideo.js'
 import './media.css'
 
@@ -30,6 +34,10 @@ const assetPath = (path) => {
 const portfolioEmail = '3126976394@qq.com'
 const bilibiliReel = 'https://www.bilibili.com/video/BV1Gxu265EJn/'
 const bilibiliProfile = 'https://space.bilibili.com/319496344'
+const heroFilm = {
+  title: '作品集 · 开场短片', playback: 'loop', bilibili: bilibiliReel,
+  src: assetPath('/media/films/portfolio-hero-web.mp4'), poster: assetPath('/media/posters/portfolio-hero.webp'),
+}
 
 async function copyTextToClipboard(text) {
   if (navigator.clipboard?.writeText && window.isSecureContext) {
@@ -820,7 +828,9 @@ function usePortfolioMotion(scopeRef) {
   }, [scopeRef])
 }
 
-function MediaNotice({ hero = false, status, slow, onResume, onLeave, watchUrl }) {
+function MediaNotice({ hero = false, status, slow, onResume, onLeave, film }) {
+  const open = useFilmViewer()
+  const watchUrl = film.bilibili
   const buffering = status === 'buffering'
   if (!buffering && status !== 'error' && !(status === 'loading' && slow)) return null
   let message = '正在缓冲高清视频。'
@@ -830,9 +840,11 @@ function MediaNotice({ hero = false, status, slow, onResume, onLeave, watchUrl }
     <div className={hero ? 'hero-media-status' : 'media-status'}>
       <span role="status">{message}</span>{' '}
       {buffering && <><button type="button" onClick={onResume}>立即播放</button>{' '}</>}
-      <a href={watchUrl || bilibiliProfile} target="_blank" rel="noreferrer" onClick={onLeave}>
-        {hero ? '在 B 站看作品集' : watchUrl ? '在 B 站观看' : '查看 B 站主页'} ↗
-      </a>
+      <button type="button" onClick={() => open({ ...film, gallery: true })}>看高清图</button>{' '}
+      <button type="button" onClick={() => open(film)}>缓存后播放</button>{' '}
+      {watchUrl && <a href={watchUrl} target="_blank" rel="noreferrer" onClick={onLeave}>
+        {hero ? '在 B 站看作品集' : '在 B 站观看'} ↗
+      </a>}
     </div>
   )
 }
@@ -865,7 +877,7 @@ function HeroVideo({ onReady }) {
       >
         {paused ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
       </button>
-      <MediaNotice hero status={status} slow={playback.slow} watchUrl={bilibiliReel}
+      <MediaNotice hero status={status} slow={playback.slow} film={heroFilm}
         onResume={() => controller.current?.resumeNow()} onLeave={() => controller.current?.pause()} />
     </>
   )
@@ -987,6 +999,7 @@ function PrimedInlineMedia({ media, primary, preview }) {
 }
 
 function InlineMediaFigure({ media, primary, playback }) {
+  const open = useFilmViewer()
   const isLoop = media.playback === 'loop'
   const { frameRef, videoRef, status, paused, slow, toggle, pause, hasFrame } = playback
   const highSource = media.src
@@ -1015,7 +1028,7 @@ function InlineMediaFigure({ media, primary, playback }) {
           </video>}
           <img className={`media-poster ${hasFrame ? 'is-hidden' : ''}`} src={media.poster} alt="" width={media.orientation === 'portrait' ? 432 : 960} height={media.orientation === 'portrait' ? 768 : 540} loading="lazy" decoding="async" fetchPriority="low" />
           {showStart && <button className="media-start" type="button" onClick={toggle} aria-label={`播放${media.title}`}><Play size={22} fill="currentColor" /><span>{status === 'error' ? '重新加载视频' : '点击播放'}</span></button>}
-          <MediaNotice status={status} slow={slow} watchUrl={media.bilibili} onResume={playback.resumeNow} onLeave={pause} />
+          <MediaNotice status={status} slow={slow} film={media} onResume={playback.resumeNow} onLeave={pause} />
           </>
         )}
         {isLoop && !showStart && (
@@ -1035,6 +1048,12 @@ function InlineMediaFigure({ media, primary, playback }) {
           <div className="media-caption-kicker">
             <span className="media-sequence">{media.sequence}</span>
             <span className="media-eyebrow">{media.eyebrow}</span>
+            {media.type === 'video' && <button className="media-original-link film-buffer shot-link" type="button" onClick={() => open({ ...media, gallery: true })}>
+              <Images size={14} /> 看高清图
+            </button>}
+            {media.type === 'video' && <button className="media-original-link film-buffer" type="button" onClick={() => open(media)}>
+              <CloudDownload size={14} /> 缓存后播放
+            </button>}
             {media.bilibili && (
               <a className="media-original-link" href={media.bilibili} target="_blank" rel="noreferrer" onClick={pause}>在 B 站观看 <ArrowUpRight size={12} /></a>
             )}
@@ -1093,6 +1112,16 @@ function ProjectEntry({ project }) {
       </div>
     </article>
   )
+}
+
+function HeroLinks() {
+  const open = useFilmViewer()
+  const lite = isLiteMode()
+  return <div className="hero-links">
+    <a className="hero-bili" href={bilibiliReel} target="_blank" rel="noreferrer">在 B 站看完整作品集 <ArrowUpRight size={15} /></a>
+    <button type="button" className="hero-bili film-buffer" onClick={() => open({ ...heroFilm, gallery: true })}><Images size={15} /> 看高清图</button>
+    <a className="hero-bili" href={lite ? '?lite=0' : '?lite=1'}>{lite ? '切换标准版' : '切换轻量版'}</a>
+  </div>
 }
 
 function App({ onHeroReady }) {
@@ -1183,7 +1212,7 @@ function App({ onHeroReady }) {
               <div>
                 <strong>施凯峰 · XIAOKAI</strong>
                 <p>游戏开发 / 技术美术 / UE5 · Unity 实时渲染实践</p>
-                <a className="hero-bili" href={bilibiliReel} target="_blank" rel="noreferrer">在 B 站看完整作品集 <ArrowUpRight size={15} /></a>
+                <HeroLinks />
               </div>
               <p>从最终画面出发，回到材质、逻辑与引擎实现。</p>
             </div>
@@ -1389,4 +1418,6 @@ function App({ onHeroReady }) {
   )
 }
 
-export default App
+export default function Portfolio(props) {
+  return <FilmViewer><App {...props} /></FilmViewer>
+}

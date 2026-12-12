@@ -103,6 +103,63 @@
   font-weight: 400;
 }
 .media-original-link:hover { color: var(--blue); }
+.hero-links { display: flex; align-items: center; flex-wrap: wrap; gap: 0 18px; }
+.film-buffer { border: 0; background: transparent; padding: 0; cursor: pointer; }
+.hero-links .hero-bili { text-decoration: none; }
+.hero-links .hero-bili:hover, .hero-links .hero-bili:focus-visible { color: var(--acid); }
+.hero-links .hero-bili:first-child { color: var(--acid); }
+.film-viewer {
+  padding: 0;
+  width: min(960px, 94vw, calc((100dvh - 136px) * 16 / 9));
+  max-width: 94vw;
+  max-height: 96dvh;
+  border: none;
+  color: white;
+  background: #101516;
+  border-radius: 5px;
+  overscroll-behavior: contain;
+}
+.film-viewer::backdrop { background: rgba(5, 9, 10, .84); }
+body:has(.film-viewer[open]) { overflow: hidden; }
+.film-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 16px;
+  gap: 12px;
+  font-size: 14px;
+}
+.film-viewer-bar :is(button, a) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  min-width: 36px;
+  padding: 0;
+  white-space: nowrap;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+.film-viewer-bar :is(button, a):hover { color: var(--acid); }
+.film-viewer-stage { position: relative; background: black; aspect-ratio: 16 / 9; }
+.film-viewer-stage .film-shot { position: absolute; inset: 0; background: #080a0b; }
+.film-viewer-stage .film-shot[hidden] { display: none; }
+.shot-controls { font-size: 13px; border-bottom: 1px solid #ffffff26; }
+.shot-controls span { font-variant-numeric: tabular-nums; }
+.film-viewer:has(.shot-controls) .portrait { max-height: calc(100dvh - 200px); }
+.film-viewer:has(.shot-controls):not(:has(.portrait)) { width: min(960px, 94vw, max(300px, calc((100dvh - 190px) * 16 / 9))); }
+.media-caption-kicker .shot-link { color: var(--ink); font-weight: 600; }
+.media-caption-kicker .shot-link:hover { color: var(--blue); }
+.film-viewer:has(.portrait) { width: min(420px, 94vw, calc((100dvh - 144px) * 9 / 16)); min-width: min(300px, 94vw); }
+.film-viewer-stage.portrait { aspect-ratio: 9 / 16; max-height: calc(100dvh - 144px); margin: auto; }
+.film-viewer-stage :is(img, video) { width: 100%; height: 100%; object-fit: contain; }
+.film-viewer-info { font-size: 13px; color: #d4dedc; flex-wrap: wrap; gap: 2px 14px; }
+.film-viewer-info > :first-child { flex: 1; text-align: left; justify-content: flex-start; }
+.film-viewer-info a { color: var(--acid); }
+.film-progress { display: grid; gap: 6px; min-width: 126px; padding-block: 6px; font-variant-numeric: tabular-nums; }
+.film-progress progress { width: 100%; height: 5px; accent-color: var(--acid); }
 .media-caption-kicker { flex-wrap: wrap; }
 .hero-bili {
   display: inline-flex;
@@ -133,6 +190,9 @@
 }
 
 @media (max-width: 800px), (pointer: coarse) {
+  .hero-links { column-gap: 12px; }
+  .hero-links .hero-bili { font-size: 12px; min-height: 38px; }
+  .film-viewer-bar { padding-inline: 12px; font-size: 12px; }
   .media-caption-kicker { flex-wrap: wrap; }
   .media-original-link { min-height: 36px; }
   .media-start > svg { padding: 15px; }
